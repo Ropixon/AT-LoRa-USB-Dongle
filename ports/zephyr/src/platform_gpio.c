@@ -71,6 +71,30 @@ static void radio_dio1_irq(const struct device *port, struct gpio_callback *call
     RT_SendDataToRFTask(&message, 0);
 }
 
+#define STARTUP_BLINK_COUNT 3
+#define STARTUP_BLINK_PERIOD_MS 150
+
+static void startup_blink_handler(struct k_work *work)
+{
+    static uint8_t step;
+
+    /* Even steps light the LED, odd steps turn it off again. */
+    gpio_pin_set_dt(&platform_led_blue, (step % 2) == 0);
+    step++;
+    if (step < 2 * STARTUP_BLINK_COUNT)
+    {
+        k_work_schedule(k_work_delayable_from_work(work), K_MSEC(STARTUP_BLINK_PERIOD_MS));
+    }
+}
+
+static K_WORK_DELAYABLE_DEFINE(startup_blink_work, startup_blink_handler);
+
+void platform_startup_blink(void)
+{
+    /* Runs in the system work queue, so radio and AT start-up are not delayed. */
+    k_work_schedule(&startup_blink_work, K_NO_WAIT);
+}
+
 int platform_init(void)
 {
     static const struct

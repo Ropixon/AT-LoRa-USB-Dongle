@@ -1,0 +1,58 @@
+{
+    "version": 2,
+    "cmakeMinimumRequired": {
+        "major": 3,
+        "minor": 20,
+        "patch": 0
+    },
+    "configurePresets": [
+        {
+            "name": "v2-868-tcxo",
+            "displayName": "nRF54L05 v2.0 - 868 MHz TCXO",
+            "description": "Board v2.0, 868 MHz, DRF1262T (TCXO)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "BOARD": "at_lora_dongle/nrf54l05/cpuapp",
+                "BOARD_ROOT": "${sourceDir}",
+                "HW_VARIANT": "868_TCXO"
+            }
+        },
+        {
+            "name": "v2-868-xtal",
+            "displayName": "nRF54L05 v2.0 - 868 MHz XTAL",
+            "description": "Board v2.0, 868 MHz, DRF1262G (XTAL)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "BOARD": "at_lora_dongle/nrf54l05/cpuapp",
+                "BOARD_ROOT": "${sourceDir}",
+                "HW_VARIANT": "868_XTAL"
+            }
+        },
+        {
+            "name": "v2-915-tcxo",
+            "displayName": "nRF54L05 v2.0 - 915 MHz TCXO",
+            "description": "Board v2.0, 915 MHz, DRF1262T (TCXO)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "BOARD": "at_lora_dongle/nrf54l05/cpuapp",
+                "BOARD_ROOT": "${sourceDir}",
+                "HW_VARIANT": "915_TCXO"
+            }
+        },
+        {
+            "name": "v2-915-xtal",
+            "displayName": "nRF54L05 v2.0 - 915 MHz XTAL",
+            "description": "Board v2.0, 915 MHz, DRF1262G (XTAL)",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/${presetName}",
+            "cacheVariables": {
+                "BOARD": "at_lora_dongle/nrf54l05/cpuapp",
+                "BOARD_ROOT": "${sourceDir}",
+                "HW_VARIANT": "915_XTAL"
+            }
+        }
+    ]
+}

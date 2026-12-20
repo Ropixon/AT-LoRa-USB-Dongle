@@ -326,6 +326,9 @@ void radio_task(void)
 	if (_RF_InitRadio(&ctx))
 	{
 		ru_radio_start_rx(&ctx);
+#ifdef HW_LED_STARTUP_BLINK
+		HW_LED_STARTUP_BLINK();
+#endif
 	}
 
 	for(;;)

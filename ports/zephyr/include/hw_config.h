@@ -22,6 +22,8 @@
 #define HW_LED_AT_RX_OFF() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_RESET)
 #define HW_LED_RF_EVENT_ON() HAL_GPIO_WritePin(&platform_led_blue, 1, GPIO_PIN_SET)
 #define HW_LED_RF_EVENT_OFF() HAL_GPIO_WritePin(&platform_led_blue, 1, GPIO_PIN_RESET)
+/* Board rev 2 has no green heartbeat LED: blue blinks once the radio is up. */
+#define HW_LED_STARTUP_BLINK() platform_startup_blink()
 #define HW_LED_INIT() do \
 { \
     HAL_GPIO_WritePin(&platform_led_green, 1, GPIO_PIN_RESET); \

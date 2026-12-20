@@ -1,4 +1,10 @@
 {
+    "nrf-connect.applications": [
+        "${workspaceFolder}/ports/zephyr"
+    ],
+    "nrf-connect.boardRoots": [
+        "${workspaceFolder}/ports/zephyr"
+    ],
     "files.associations": {
         "freertos.h": "c",
         "main.h": "c",

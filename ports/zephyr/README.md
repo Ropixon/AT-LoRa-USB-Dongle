@@ -64,7 +64,7 @@ nízkofrekvenčního taktu je interní RC, protože P1.00/P1.01 používá AT UA
 |---|---|---|
 | TX / RX | P1.00 / P1.01 | `uart20`, AT, výchozí 230400 baud, 8N1, bez HW flow control |
 | TXD_LOG / RX_LOG | P0.00 / P0.01 | `uart30`, diagnostika, 115200 baud, 8N1 |
-| LED_B / LED_G / LED_R | P1.04 / P1.05 / P1.06 | LED z Devicetree |
+| LED_B / LED_G / LED_R | P1.04 / P1.05 / P1.06 | LED z Devicetree; LED_G není osazená |
 | SX1262_DIO1 | P1.07 | Hrana do aktivní úrovně, oznámení RF tasku |
 | SX1262_RESET | P2.00 | Aktivní LOW |
 | SX1262_SCK | P2.01 | `spi00`, mode 0, 4 MHz |
@@ -86,8 +86,12 @@ počká na připravenost a vrátí NSS do neaktivní úrovně. Chyby SPI/GPIO/BU
 se vracejí Semtech ovladači. Neúspěšná inicializace ponechá AT rozhraní
 v provozu a ohlásí `+RADIO:ERROR`.
 Po `SetSleep` je dodrženo nejméně 500 µs pro uložení kontextu rádia před
-dalším probuzením. LED zachovávají význam produkční STM32 revize: červená
-AT příjem, zelená systémový heartbeat, modrá RF události.
+dalším probuzením.
+
+Revize 2 má osazené jen dvě LED: červená značí příjem AT příkazu, modrá
+vysílání nebo příjem LoRa. Zelená s heartbeatem STM32 desky chybí. Po startu
+proto modrá třikrát blikne, jakmile se úspěšně inicializuje rádio; pokud
+neblikne, rádio nebo firmware nenaběhly.
 
 ### Potvrzené zapojení rádia a zbývající podklady
 
@@ -113,7 +117,8 @@ nebyly změřeny na nové desce.
 
 V `../HW/REV2_0/` jsou navíc BOM, osazovací plán a Gerbery; BOM potvrzuje
 nRF54L05 a CH343P. Výřez rádia neukazuje zapojení USB–UART, LED ani AUX.
-LED jsou zatím v DTS aktivní HIGH a jejich polaritu je nutné potvrdit.
+Červená a modrá LED na desce při testu blikaly; jejich klidový stav (polarita
+aktivní HIGH v DTS) nebyl samostatně potvrzen.
 AUX nemá dodanou mapu: `auxPins` proto neobsahuje skutečné GPIO, příkazy
 zůstávají rozpoznané, ale vracejí stávající chyby handlerů. Capability tokeny
 `AUX` a `AUX_PWM_HW` se na této platformě neinzerují. Starší PDF v `Hardware/`
@@ -147,10 +152,9 @@ ne přesnou shodu celého seznamu. `AT+IDENTIFY` zachovává 24 hex číslic UID
 
 Host používající ručně zvolený COM port a AT identifikaci nepotřebuje
 firmwarové USB VID/PID. Filtr na CP2102, jeho popis nebo VID/PID však novou
-CH343P desku nemusí najít. `rf_range_test.py` nyní automaticky vyhledává
-pouze popisy `Silicon Labs`/`CP210`; pro CH343P je třeba doplnit výběr
-konkrétního COM portu nebo upravit filtr. Není tím potvrzeno, že byl tento
-nástroj na nové desce spuštěn. Při zkoušce existujícího host driveru ověřit
+CH343P desku nemusí najít. `rf_range_test.py` vyhledává CP210x (`10C4:EA60`)
+i CH343P (`1A86:55D3`) a test AUX přeskočí, pokud firmware nehlásí
+capability `AUX`. Celý test na nové desce zatím spuštěn nebyl. Při zkoušce existujícího host driveru ověřit
 také otevření s `dtr=False`, `rts=False`, odpojení/připojení USB a opětovné
 vyhledání portu.
 
@@ -167,6 +171,11 @@ proběhnou před spuštěním obou aplikačních úloh, aby RF task vždy načet
 platné hodnoty. Potom se spustí watchdog s limitem 2500 ms; krmení zůstává
 v Main tasku až po úspěšném heartbeat RF tasku. Konfigurace STM32 EEPROM
 se na nový čip automaticky nemigruje.
+
+Rozložení určuje DTS desky; `sysbuild.conf` proto vypíná Partition Manager,
+který by jinak NVS přesunul na `0x77000` a zvětšil na 24 KiB. Tabulka paměti
+při buildu ukazuje oblast jako řádek `EEPROM`. Jde jen o zobrazení, obsazení
+je vždy 0 %; firmware k datům přistupuje přes `storage_partition`.
 
 Chyba připojení nebo načtení NVS zastaví start a zapíše diagnostiku na LOG
 UART. Selhání zápisu za běhu vede k fatální chybě; původní veřejné settery
@@ -186,7 +195,7 @@ Volba XTAL/TCXO je naopak vlastnost sestavení a z NVS se nenačítá.
 
 Cílový workspace při portování: **nRF Connect SDK 3.1.1**, Zephyr **4.1.99**,
 Zephyr SDK/toolchain **0.17**. Použít NCS shell s odpovídajícím Pythonem,
-CMake alespoň 3.22, Ninja, `west`, `ZEPHYR_BASE` a Zephyr toolchainem. Ve zdejším systému
+CMake alespoň 3.20, Ninja, `west`, `ZEPHYR_BASE` a Zephyr toolchainem. Ve zdejším systému
 je SDK v `C:/ncs/v3.1.1`. Níže uvedené příkazy se spouštějí z kořene FW.
 
 Nový cíl přijímá stejnou CMake volbu `HW_VARIANT` jako STM32. Výchozí je
@@ -211,7 +220,7 @@ revize modulu s odlišným oscilátorem musí dostat odpovídající board overl
 uživatelský `EXTRA_DTC_OVERLAY_FILE` se aplikuje po overlayi varianty.
 
 ```powershell
-west build -b at_lora_dongle/nrf54l05/cpuapp ports/zephyr -d build/nrf54l05-868-tcxo -- -DHW_VARIANT=868_TCXO
+west build -b at_lora_dongle/nrf54l05/cpuapp ports/zephyr -d build/nrf54l05-868-tcxo -- -DHW_VARIANT=868_TCXO "-DBOARD_ROOT=$PWD/ports/zephyr"
 ```
 
 Ekvivalentní přímé CMake sestavení ve stejném SDK prostředí:
@@ -225,10 +234,14 @@ Pro jinou variantu změnit `HW_VARIANT` a použít samostatný build adresář,
 například `-DHW_VARIANT=915_XTAL` a `build/nrf54l05-915-xtal`. AT identifikace
 přebírá údaj o pásmu i oscilátoru z výsledného Devicetree.
 
+Všechny čtyři varianty jsou také v `ports/zephyr/CMakePresets.json`. V nRF Connect
+pro VS Code zvolit u aplikace **Add build configuration** a v poli CMake preset
+například `nRF54L05 v2.0 - 868 MHz TCXO`. Výstup je v `ports/zephyr/build/v2-868-tcxo`.
+
 Konkrétní ověřené prostředí ve Windows používá CMake 3.28.1 ze STM32CubeCLT,
 Python a Zephyr SDK 0.17.0 z toolchainu `c1a76fddb2` (GCC 12.2.0). Jeho
-vlastní `opt/bin/cmake.exe` je verze 3.21, proto musí být novější CMake v PATH
-před ním. Příklad nastavení pro toto pracoviště:
+vlastní `opt/bin/cmake.exe` (3.21) pro tento cíl stačí; CMake 3.22+ vyžaduje jen STM32 build.
+Příklad nastavení pro toto pracoviště:
 
 ```powershell
 $env:PATH = 'C:\ST\STM32CubeCLT_1.18.0\CMake\bin;C:\ncs\toolchains\c1a76fddb2\opt\bin;C:\ncs\toolchains\c1a76fddb2\opt\bin\Scripts;' + $env:PATH

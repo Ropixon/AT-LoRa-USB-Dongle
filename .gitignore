@@ -29,3 +29,4 @@ tmpclaude-*-cwd
 AT_LORA_DONGLE_MANUAL_EN.html
 
 .vscode/c_cpp_properties.json
+ports/zephyr/build/

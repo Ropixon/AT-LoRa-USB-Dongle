@@ -17,6 +17,7 @@
         },
         {
             "name": "868-xtal-v0-debug",
+            "hidden": true,
             "displayName": "868 MHz XTAL v0.0 proto (Debug)",
             "description": "868 MHz XTAL, Board v0.0 black-PCB prototype (obsolete) - Debug",
             "inherits": "default",
@@ -28,6 +29,7 @@
         },
         {
             "name": "868-xtal-v0-release",
+            "hidden": true,
             "displayName": "868 MHz XTAL v0.0 proto (Release)",
             "description": "868 MHz XTAL, Board v0.0 black-PCB prototype (obsolete) - Release",
             "inherits": "default",
@@ -61,6 +63,7 @@
         },
         {
             "name": "868-tcxo-v0-debug",
+            "hidden": true,
             "displayName": "868 MHz TCXO v0.0 proto (Debug)",
             "description": "868 MHz TCXO, Board v0.0 black-PCB prototype (obsolete) - Debug",
             "inherits": "default",
@@ -72,6 +75,7 @@
         },
         {
             "name": "868-tcxo-v0-release",
+            "hidden": true,
             "displayName": "868 MHz TCXO v0.0 proto (Release)",
             "description": "868 MHz TCXO, Board v0.0 black-PCB prototype (obsolete) - Release",
             "inherits": "default",
@@ -105,6 +109,7 @@
         },
         {
             "name": "915-xtal-v0-debug",
+            "hidden": true,
             "displayName": "915 MHz XTAL v0.0 proto (Debug)",
             "description": "915 MHz XTAL, Board v0.0 black-PCB prototype (obsolete) - Debug",
             "inherits": "default",
@@ -116,6 +121,7 @@
         },
         {
             "name": "915-xtal-v0-release",
+            "hidden": true,
             "displayName": "915 MHz XTAL v0.0 proto (Release)",
             "description": "915 MHz XTAL, Board v0.0 black-PCB prototype (obsolete) - Release",
             "inherits": "default",
@@ -149,6 +155,7 @@
         },
         {
             "name": "915-tcxo-v0-debug",
+            "hidden": true,
             "displayName": "915 MHz TCXO v0.0 proto (Debug)",
             "description": "915 MHz TCXO, Board v0.0 black-PCB prototype (obsolete) - Debug",
             "inherits": "default",
@@ -160,6 +167,7 @@
         },
         {
             "name": "915-tcxo-v0-release",
+            "hidden": true,
             "displayName": "915 MHz TCXO v0.0 proto (Release)",
             "description": "915 MHz TCXO, Board v0.0 black-PCB prototype (obsolete) - Release",
             "inherits": "default",
@@ -204,28 +212,12 @@
     ],
     "buildPresets": [
         {
-            "name": "868-xtal-v0-debug",
-            "configurePreset": "868-xtal-v0-debug"
-        },
-        {
-            "name": "868-xtal-v0-release",
-            "configurePreset": "868-xtal-v0-release"
-        },
-        {
             "name": "868-xtal-v1-debug",
             "configurePreset": "868-xtal-v1-debug"
         },
         {
             "name": "868-xtal-v1-release",
             "configurePreset": "868-xtal-v1-release"
-        },
-        {
-            "name": "868-tcxo-v0-debug",
-            "configurePreset": "868-tcxo-v0-debug"
-        },
-        {
-            "name": "868-tcxo-v0-release",
-            "configurePreset": "868-tcxo-v0-release"
         },
         {
             "name": "868-tcxo-v1-debug",
@@ -236,28 +228,12 @@
             "configurePreset": "868-tcxo-v1-release"
         },
         {
-            "name": "915-xtal-v0-debug",
-            "configurePreset": "915-xtal-v0-debug"
-        },
-        {
-            "name": "915-xtal-v0-release",
-            "configurePreset": "915-xtal-v0-release"
-        },
-        {
             "name": "915-xtal-v1-debug",
             "configurePreset": "915-xtal-v1-debug"
         },
         {
             "name": "915-xtal-v1-release",
             "configurePreset": "915-xtal-v1-release"
-        },
-        {
-            "name": "915-tcxo-v0-debug",
-            "configurePreset": "915-tcxo-v0-debug"
-        },
-        {
-            "name": "915-tcxo-v0-release",
-            "configurePreset": "915-tcxo-v0-release"
         },
         {
             "name": "915-tcxo-v1-debug",

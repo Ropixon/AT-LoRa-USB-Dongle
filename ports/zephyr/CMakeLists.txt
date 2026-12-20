@@ -1,4 +1,14 @@
-cmake_minimum_required(VERSION 3.22)
+cmake_minimum_required(VERSION 3.20.0)
+
+# Sysbuild (the default in nRF Connect SDK) hands its cache over only inside
+# find_package(Zephyr), which is too late for choosing the variant overlay.
+if(SYSBUILD_CACHE AND EXISTS "${SYSBUILD_CACHE}")
+    file(STRINGS "${SYSBUILD_CACHE}" sysbuild_hw_variant REGEX "^HW_VARIANT:[A-Z]+=")
+    if(sysbuild_hw_variant)
+        string(REGEX REPLACE "^HW_VARIANT:[A-Z]+=" "" sysbuild_hw_variant "${sysbuild_hw_variant}")
+        set(HW_VARIANT "${sysbuild_hw_variant}" CACHE STRING "Hardware variant" FORCE)
+    endif()
+endif()
 
 # Keep the STM32 build's variant names; hardware values live in board overlays.
 set(HW_VARIANT "915_TCXO" CACHE STRING "Hardware variant: 868_XTAL, 868_TCXO, 915_XTAL, or 915_TCXO")
