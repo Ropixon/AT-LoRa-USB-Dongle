@@ -1,0 +1,6 @@
+board:
+  name: at_lora_dongle
+  full_name: Ropixon AT LoRa Dongle nRF54L05
+  vendor: ropixon
+  socs:
+    - name: nrf54l05

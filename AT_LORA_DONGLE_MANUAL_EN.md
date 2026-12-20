@@ -1,5 +1,10 @@
 # Ropixon AT LoRa USB Dongle User Manual
 
+This manual describes the original STM32 dongle. The separate nRF54L05/Zephyr
+target keeps the AT and RF interface; its CH343P USB–UART transport, separate
+diagnostic UART, unmapped AUX pins and hardware verification status are covered
+in the [port documentation](ports/zephyr/README.md).
+
 [Product overview and quick start](README.md) · [Czech user manual](AT_LORA_DONGLE_MANUAL.md) · [Firmware changelog](CHANGELOG.md)
 
 The dongle uses raw LoRa. It sends the payload you supply as text or hex, without adding an application wrapper or encryption. A compatible peer needs matching radio settings.

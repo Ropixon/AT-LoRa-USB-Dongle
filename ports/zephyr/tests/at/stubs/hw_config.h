@@ -1,0 +1,7 @@
+#ifndef AT_TEST_HW_CONFIG_H
+#define AT_TEST_HW_CONFIG_H
+#define HW_RF_BASE_FREQ 869525000UL
+#define HW_RF_FREQ_BAND "868 MHz"
+#define HW_RF_OSC_TYPE "XTAL"
+#define HW_BOARD_VERSION_STRING "host-test"
+#endif

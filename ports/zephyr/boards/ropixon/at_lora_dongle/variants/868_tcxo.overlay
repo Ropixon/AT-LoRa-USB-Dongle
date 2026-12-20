@@ -1,0 +1,9 @@
+/* DRF1262T, 868 MHz RF matching. VTCXO follows the module's Rev. 1.20 datasheet. */
+&dongle_hw {
+	rf-base-frequency = <869525000>;
+};
+
+&sx1262 {
+	tcxo-voltage = <1800>;
+	tcxo-startup-delay-ms = <5>;
+};

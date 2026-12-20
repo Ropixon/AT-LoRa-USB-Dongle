@@ -6,7 +6,7 @@
  */
 
 #include "main.h"
-#include "main_task.h"
+#include "Main_task.h"
 #include "projdefs.h"
 #include "radio_user.h"
 #include "semphr.h"
@@ -110,7 +110,15 @@ bool AT_CustomCommandHandler(char *data,eATCommands atCmd, uint16_t size)
 
 	if(xSemaphoreTakeFromISR(xBinarySemaphore_USART, &xHigherPriorityTaskWoken) == pdTRUE)
 	{
+#ifdef __ZEPHYR__
+        /* The parser passes a pointer to parameters with the original line size.
+         * Bound the copy to the remaining, terminated parameter string. */
+        size = strnlen(data, sizeof(rxShadowBuffer_USART) - 1);
+        memcpy(rxShadowBuffer_USART, data, size);
+        rxShadowBuffer_USART[size] = '\0';
+#else
 		memcpy(rxShadowBuffer_USART, data, size);
+#endif
 		txm.cmd = CMD_MAIN_AT_RX_PACKET;
 		txm.tmp_8 = (uint8_t) atCmd;
 		txm.tmp_16 = size;

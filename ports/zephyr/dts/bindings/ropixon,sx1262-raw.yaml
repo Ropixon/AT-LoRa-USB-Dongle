@@ -1,0 +1,15 @@
+description: SX1262 controlled by the shared Semtech RAW LoRa driver
+compatible: "ropixon,sx1262-raw"
+include: spi-device.yaml
+properties:
+  dio2-as-rf-switch:
+    type: boolean
+    description: SX1262 DIO2 controls the module RF switch
+  tcxo-voltage:
+    type: int
+    default: 0
+    enum: [0, 1600, 1700, 1800, 2200, 2400, 2700, 3000, 3300]
+    description: DIO3 TCXO supply in millivolts, zero selects XTAL
+  tcxo-startup-delay-ms:
+    type: int
+    default: 5

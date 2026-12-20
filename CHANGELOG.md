@@ -3,6 +3,14 @@
 All notable changes to this firmware are documented here.
 Format based on [Keep a Changelog](https://keepachangelog.com/), versions follow [SemVer](https://semver.org/) and match the value returned by `AT+IDENTIFY` (`FW_VERSION_MAJOR.MINOR.PATCH` in `Modules/ATInterface/AT_cmd.h`).
 
+## [Unreleased]
+### Added
+- Separate `ports/zephyr` firmware target and Ropixon board definition for nRF54L05, retaining the STM32 CMake targets. The AT parser, command handlers, task state machines and portable Semtech driver are shared.
+- The Zephyr target accepts the same four `HW_VARIANT` values and default (`915_TCXO`) as STM32: `868_XTAL`, `868_TCXO`, `915_XTAL`, `915_TCXO`. Board overlays select the default frequency and oscillator. The new-board TCXO variants use 1.8 V per the DRF1262T Rev. 1.20 datasheet; existing STM32 variants are unchanged.
+- Native Zephyr UART, SPI/GPIO, queue, synchronization and serialized timer adapters; persistent configuration in an atomic NVS record in a dedicated 16 KiB RRAM partition. Diagnostics use UART30 separately from AT UART20.
+### Changed
+- On nRF54L05, command parsing runs in a serial worker instead of an ISR; identity retains the host-required 24 hexadecimal UID characters by extending the Nordic 64-bit identifier with zeroes. Unmapped AUX commands return errors and `AUX`/`AUX_PWM_HW` capabilities are omitted. See [port status and verification](ports/zephyr/README.md) for wiring assumptions and pending hardware checks.
+
 ## [1.4.0] - 2026-11-07
 ### Added
 - `AT+RF_TX_LBT=<max_ms>,<force>,<HEX data>` - transmit after a CAD channel check. While the channel is busy the dongle stays in RX and retries after a random backoff, for at most `max_ms`. After that the packet is sent anyway (`force=1`) or discarded (`force=0`). New `AT+CAPS` token `TX_LBT`.

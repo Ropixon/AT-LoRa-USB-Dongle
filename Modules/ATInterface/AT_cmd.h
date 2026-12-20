@@ -11,7 +11,11 @@
 #ifndef AT_CMD_H
 #define AT_CMD_H
 
+#ifdef __ZEPHYR__
+#include "portZephyr.h"
+#else
 #include "portSTM32L071xx.h"
+#endif
 
 /* Firmware version */
 #define FW_VERSION_MAJOR    1
@@ -90,7 +94,11 @@ typedef struct AT_cmd
     SP_Context_t sp_ctx;
     bool (*onDataReceivedFromISR)(char *params, eATCommands cmdToCore, uint16_t size); 
 
+#ifdef __ZEPHYR__
+} AT_cmd_t;
+#else
 } __attribute__((packed)) AT_cmd_t;
+#endif
 
 void AT_SendStringResponse(char *response);
 void AT_HandleATCommand(uint16_t size);

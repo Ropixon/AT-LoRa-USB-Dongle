@@ -1527,7 +1527,7 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
                     uint32_t toa_ms = ru_calculate_toa_ms((uint8_t)pcktSize);
                     NVMA_Get_LR_TX_RF_PCKT(packet, pcktSize);
                     ByteArrayToHexString(packet, pcktSize, hexString, sizeof(hexString));
-                    snprintf(outputBuffer, sizeof(outputBuffer), "packet:%s, size:%u B, TOA:%lu ms, ", hexString, pcktSize, toa_ms);
+                    snprintf(outputBuffer, sizeof(outputBuffer), "packet:%s, size:%u B, TOA:%lu ms, ", hexString, pcktSize, (unsigned long)toa_ms);
                     AT_SendStringResponse(outputBuffer);
                     hasResponse = false; // Už bylo odesláno
                 }
@@ -1642,7 +1642,7 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
             if (AT_ParseUint16(data, &packetSize, 3) && packetSize > 0 && packetSize <= 255)
             {
                 uint32_t toa_ms = ru_calculate_toa_ms((uint8_t)packetSize);
-                snprintf(response, sizeof(response), "TOA: %lu ms\r\n", toa_ms);
+                snprintf(response, sizeof(response), "TOA: %lu ms\r\n", (unsigned long)toa_ms);
                 hasResponse = true;
             }
             else
@@ -1656,7 +1656,7 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
         case SYS_CMD_RF_GET_TSYM:
         {
             uint32_t tsym_us = ru_calculate_symbol_time_us();
-            snprintf(response, sizeof(response), "TSYM: %lu us\r\n", tsym_us);
+            snprintf(response, sizeof(response), "TSYM: %lu us\r\n", (unsigned long)tsym_us);
             hasResponse = true;
             break;
         }
@@ -1777,7 +1777,7 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
             if (isQuery)
             {
                 NVMA_Get_UART_Baud(&baud);
-                snprintf(response, sizeof(response), "%lu\r\n", baud);
+                snprintf(response, sizeof(response), "%lu\r\n", (unsigned long)baud);
                 hasResponse = true;
             }
             else
@@ -2011,6 +2011,12 @@ static bool _GSC_Handle_AUX_PIN_SET(uint8_t *data, uint8_t size)
         return false;
     }
     pin -= 1; // uživatel zadává 1-8, indexujeme 0-7
+#ifdef __ZEPHYR__
+    if (auxPins[pin].port == NULL)
+    {
+        return false;
+    }
+#endif
 
     token = strtok(NULL, ",");
     if (!token || !AT_ParseUint8((uint8_t*)token, &state, 1)) {
@@ -2049,6 +2055,12 @@ static bool _GSC_Handle_AUX_PIN_PWM(uint8_t *data, uint8_t size)
         return false;
     }
     pin -= 1; // uživatel zadává 1-8, indexujeme 0-7
+#ifdef __ZEPHYR__
+    if (auxPins[pin].port == NULL)
+    {
+        return false;
+    }
+#endif
 
     uint32_t fmin = AUX_IsHwPwmPin(pin) ? AUX_PWM_HW_MIN_FREQ_HZ : AUX_PWM_SW_MIN_FREQ_HZ;
     uint32_t fmax = AUX_IsHwPwmPin(pin) ? AUX_PWM_HW_MAX_FREQ_HZ : AUX_PWM_SW_MAX_FREQ_HZ;
@@ -2102,6 +2114,13 @@ static bool _GSC_Handle_AUX_STOP(uint8_t *data, uint8_t size)
         return false;
     }
     pin -= 1;
+
+#ifdef __ZEPHYR__
+    if (auxPins[pin].port == NULL)
+    {
+        return false;
+    }
+#endif
 
     AUX_StopPWM(pin);
     return true;

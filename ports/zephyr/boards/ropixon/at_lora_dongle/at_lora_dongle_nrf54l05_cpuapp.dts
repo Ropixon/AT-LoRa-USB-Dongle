@@ -1,0 +1,145 @@
+/dts-v1/;
+
+#include <nordic/nrf54l05_cpuapp.dtsi>
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/pinctrl/nrf-pinctrl.h>
+
+/ {
+	model = "Ropixon AT LoRa Dongle nRF54L05";
+	compatible = "ropixon,at-lora-dongle-board";
+
+	chosen {
+		zephyr,console = &uart30;
+		ropixon,at-uart = &uart20;
+		zephyr,sram = &cpuapp_sram;
+		zephyr,flash = &cpuapp_rram;
+		zephyr,flash-controller = &rram_controller;
+		zephyr,code-partition = &slot0_partition;
+	};
+
+	aliases {
+		watchdog0 = &wdt31;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		/* Provisional active HIGH: confirm LED polarities against schematic. */
+		led_blue: led-blue { gpios = <&gpio1 4 GPIO_ACTIVE_HIGH>; };
+		led_green: led-green { gpios = <&gpio1 5 GPIO_ACTIVE_HIGH>; };
+		led_red: led-red { gpios = <&gpio1 6 GPIO_ACTIVE_HIGH>; };
+	};
+
+	dongle_hw: dongle-hw {
+		compatible = "ropixon,at-lora-dongle";
+		reset-gpios = <&gpio2 0 GPIO_ACTIVE_LOW>;
+		busy-gpios = <&gpio2 6 GPIO_ACTIVE_HIGH>;
+		dio1-gpios = <&gpio1 7 GPIO_ACTIVE_HIGH>;
+		/* Board schematic: P2.08 -> DRF1262 pin 3 (SW), held HIGH as in STM32. */
+		rf-sw-gpios = <&gpio2 8 GPIO_ACTIVE_HIGH>;
+		rf-base-frequency = <923300000>;
+	};
+};
+
+&cpuapp_sram {
+	status = "okay";
+	reg = <0x20000000 DT_SIZE_K(96)>;
+	ranges = <0x0 0x20000000 DT_SIZE_K(96)>;
+};
+
+/* No FLPR firmware; all 500 KiB RRAM and 96 KiB SRAM belong to cpuapp. */
+&cpuapp_rram {
+	reg = <0x0 DT_SIZE_K(500)>;
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		slot0_partition: partition@0 {
+			label = "image-0";
+			reg = <0x0 0x79000>;
+		};
+		storage_partition: partition@79000 {
+			label = "storage";
+			reg = <0x79000 0x4000>;
+		};
+	};
+};
+
+&clock { status = "okay"; };
+&gpio0 { status = "okay"; };
+&gpio1 { status = "okay"; };
+&gpio2 { status = "okay"; };
+&gpiote20 { status = "okay"; };
+&gpiote30 { status = "okay"; };
+&wdt31 { status = "okay"; };
+&grtc {
+	status = "okay";
+	owned-channels = <0 1 2 3 4 5 6 7 8 9 10 11>;
+};
+
+&uart20 {
+	status = "okay";
+	current-speed = <230400>;
+	pinctrl-0 = <&uart20_default>;
+	pinctrl-1 = <&uart20_sleep>;
+	pinctrl-names = "default", "sleep";
+};
+&uart30 {
+	status = "okay";
+	current-speed = <115200>;
+	pinctrl-0 = <&uart30_default>;
+	pinctrl-1 = <&uart30_sleep>;
+	pinctrl-names = "default", "sleep";
+};
+&spi00 {
+	status = "okay";
+	cs-gpios = <&gpio2 5 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&spi00_default>;
+	pinctrl-1 = <&spi00_sleep>;
+	pinctrl-names = "default", "sleep";
+	sx1262: sx1262@0 {
+		compatible = "ropixon,sx1262-raw";
+		reg = <0>;
+		spi-max-frequency = <4000000>;
+		/* Default module: DRF1262T. HW_VARIANT selects an XTAL/TCXO overlay. */
+		tcxo-voltage = <1800>;
+		tcxo-startup-delay-ms = <5>;
+		/* DIO2 drives the switch inside the module; external pin 9 is NC. */
+		dio2-as-rf-switch;
+	};
+};
+
+&pinctrl {
+	uart20_default: uart20-default {
+		group1 { psels = <NRF_PSEL(UART_TX, 1, 0)>; };
+		group2 { psels = <NRF_PSEL(UART_RX, 1, 1)>; bias-pull-up; };
+	};
+	uart20_sleep: uart20-sleep {
+		group1 {
+			psels = <NRF_PSEL(UART_TX, 1, 0)>, <NRF_PSEL(UART_RX, 1, 1)>;
+			low-power-enable;
+		};
+	};
+	uart30_default: uart30-default {
+		group1 { psels = <NRF_PSEL(UART_TX, 0, 0)>; };
+		group2 { psels = <NRF_PSEL(UART_RX, 0, 1)>; bias-pull-up; };
+	};
+	uart30_sleep: uart30-sleep {
+		group1 {
+			psels = <NRF_PSEL(UART_TX, 0, 0)>, <NRF_PSEL(UART_RX, 0, 1)>;
+			low-power-enable;
+		};
+	};
+	spi00_default: spi00-default {
+		group1 {
+			psels = <NRF_PSEL(SPIM_SCK, 2, 1)>, <NRF_PSEL(SPIM_MOSI, 2, 2)>,
+				<NRF_PSEL(SPIM_MISO, 2, 4)>;
+		};
+	};
+	spi00_sleep: spi00-sleep {
+		group1 {
+			psels = <NRF_PSEL(SPIM_SCK, 2, 1)>, <NRF_PSEL(SPIM_MOSI, 2, 2)>,
+				<NRF_PSEL(SPIM_MISO, 2, 4)>;
+			low-power-enable;
+		};
+	};
+};

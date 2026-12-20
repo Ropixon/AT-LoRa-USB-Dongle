@@ -1,5 +1,9 @@
 # AT LoRa Dongle - Uživatelská příručka
 
+Tato příručka popisuje původní STM32 dongle. Samostatný cíl nRF54L05/Zephyr
+zachovává AT a RF rozhraní; odlišný USB–UART CH343P, samostatný diagnostický UART,
+nepřiřazené AUX piny a stav HW ověření uvádí [dokumentace portu](ports/zephyr/README.md).
+
 ## Co je AT LoRa Dongle?
 
 **Ropixon AT-USB LoRa Dongle** umožňuje odesílat a přijímat veškeré LoRa pakety! Stačí ho správně nakonfigurovat za pomocí intuitivních At prikazu přes seriovou linku (napr. YAT pro windows, dev/ttyUSB0 na linuxu). Není potreba nic programovat. Je Vhodný pro rychlý vývoj, testování, nebo zhotovení vlastního bezdrátového LoRa pojítka na větší vzdálenost než umí např spojení přes WIFI, BLE, nebo jiné bezdratove modulace jako FSK či.OOK. Maximální Link Budget je 155.1 dB!

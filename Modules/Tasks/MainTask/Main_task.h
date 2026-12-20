@@ -8,7 +8,7 @@
 #ifndef INC_MAIN_TASK_H_
 #define INC_MAIN_TASK_H_
 
-#include "at_cmd.h"
+#include "AT_cmd.h"
 #include "main.h"
 /**
  * @brief 

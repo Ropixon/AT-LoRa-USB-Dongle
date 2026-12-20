@@ -1,0 +1,20 @@
+description: Ropixon AT dongle board control GPIOs
+compatible: "ropixon,at-lora-dongle"
+include: base.yaml
+properties:
+  reset-gpios:
+    type: phandle-array
+    required: true
+  busy-gpios:
+    type: phandle-array
+    required: true
+  dio1-gpios:
+    type: phandle-array
+    required: true
+  rf-sw-gpios:
+    type: phandle-array
+    required: true
+  rf-base-frequency:
+    type: int
+    required: true
+    description: Default AT TX and RX frequency in Hz for this hardware variant

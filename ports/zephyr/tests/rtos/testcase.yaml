@@ -1,0 +1,12 @@
+tests:
+  at_dongle.rtos_adapter:
+    tags:
+      - kernel
+      - timer
+      - queue
+    platform_allow:
+      - qemu_cortex_m3
+      - native_sim
+    integration_platforms:
+      - qemu_cortex_m3
+    timeout: 20

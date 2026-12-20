@@ -88,6 +88,20 @@ void ru_sx1262_assign( radio_context_t	*ctx)
 
 	ctx->rfConfig.radioHal.AtomicActionEnter=vPortEnterCritical;
 	ctx->rfConfig.radioHal.AtomicActionExit=vPortExitCritical;
+#ifdef __ZEPHYR__
+    ctx->rfConfig.radioHal.pin_BUSY.port = &platform_radio_busy;
+    ctx->rfConfig.radioHal.pin_BUSY.pin = 1;
+    ctx->rfConfig.radioHal.pin_RESET.port = &platform_radio_reset;
+    ctx->rfConfig.radioHal.pin_RESET.pin = 1;
+    ctx->rfConfig.radioHal.pin_DIO1.port = &platform_radio_dio1;
+    ctx->rfConfig.radioHal.pin_DIO1.pin = 1;
+    ctx->rfConfig.radioHal.pin_NSS.port = &platform_radio_nss;
+    ctx->rfConfig.radioHal.pin_NSS.pin = 1;
+    ctx->rfConfig.radioHal.pin_RF_SWITCH_1.port = &platform_radio_rf_sw;
+    ctx->rfConfig.radioHal.pin_RF_SWITCH_1.pin = 1;
+    ctx->rfConfig.radioHal.DIO2_AS_RF_SWITCH =
+        DT_PROP_OR(DT_NODELABEL(sx1262), dio2_as_rf_switch, false);
+#else
 	ctx->rfConfig.radioHal.pin_BUSY.port=SX1262_BUSY_GPIO_Port;
 	ctx->rfConfig.radioHal.pin_BUSY.pin=SX1262_BUSY_Pin;
 	ctx->rfConfig.radioHal.pin_RESET.port=SX1262_RESET_GPIO_Port;
@@ -98,10 +112,10 @@ void ru_sx1262_assign( radio_context_t	*ctx)
 	ctx->rfConfig.radioHal.pin_NSS.pin=SX1262_NSS_Pin;
 	ctx->rfConfig.radioHal.pin_RF_SWITCH_1.port=SX1262_RF_SW_GPIO_Port;
 	ctx->rfConfig.radioHal.pin_RF_SWITCH_1.pin=SX1262_RF_SW_Pin;
+	ctx->rfConfig.radioHal.DIO2_AS_RF_SWITCH=true;
+#endif
 	ctx->rfConfig.radioHal.pin_RF_SWITCH_2.port=0;
 	ctx->rfConfig.radioHal.pin_RF_SWITCH_2.pin=0;
-	ctx->rfConfig.radioHal.TCXO_is_used=RF_USE_TCXO;
-	ctx->rfConfig.radioHal.DIO2_AS_RF_SWITCH=true;
 	ctx->rfConfig.radioHal.target=&hspi1;
 	//ctx->rfConfig.radioHal.AtomicActionEnter=vTaskSuspendAll;
 	//ctx->rfConfig.radioHal.AtomicActionExit=xTaskResumeAll;
@@ -182,6 +196,12 @@ bool ru_radioInit(radio_context_t *ctx)
 
 	//ru_read_all_regs(ctx);
 
+#ifdef __ZEPHYR__
+    if (platform_radio_irq_enable() != 0)
+    {
+        return false;
+    }
+#else
 	HAL_NVIC_DisableIRQ(RF_DIO1_NVIC);
 	HAL_NVIC_ClearPendingIRQ(RF_DIO1_NVIC);
 
@@ -193,6 +213,7 @@ bool ru_radioInit(radio_context_t *ctx)
 	SET_BIT(EXTI->IMR, RF_DIO1_EXTI_LINE);
 
 	HAL_NVIC_EnableIRQ(RF_DIO1_NVIC);
+#endif
 
 	ctx->rfConfig.lastMode = RF_MODE_IDLE;
 	ctx->rx_to_uart = true;

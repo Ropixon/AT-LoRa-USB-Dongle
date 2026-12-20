@@ -1,0 +1,8 @@
+/* DRF1262G, 915 MHz RF matching, crystal oscillator. */
+&dongle_hw {
+	rf-base-frequency = <923300000>;
+};
+
+&sx1262 {
+	tcxo-voltage = <0>;
+};

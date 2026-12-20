@@ -420,7 +420,11 @@ static void AT_HandleCaps(char *params)
 {
     UNUSED(params);
 
+#ifdef __ZEPHYR__
+    AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,UART_BAUD\r\n");
+#else
     AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,AUX,AUX_PWM_HW,UART_BAUD\r\n");
+#endif
 }
 
 
@@ -443,6 +447,9 @@ static void AT_HandleRestartSys(char *params)
  */
 void AT_SendStringResponse(char *response)
 {   
+#ifdef __ZEPHYR__
+    SP_SendString(response);
+#else
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
 
     if (__get_IPSR())  
@@ -468,4 +475,5 @@ void AT_SendStringResponse(char *response)
 
     //TODOJR DMA
     //HAL_UART_Transmit(&huart1, (uint8_t *)response, strlen(response),0xFFFF);
+#endif
 }

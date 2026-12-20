@@ -172,8 +172,25 @@ void ral_sx126x_bsp_get_xosc_cfg(const void *context, bool *tcxo_is_radio_contro
 	if(spi_dev->TCXO_is_used == true)
 	{
 		*tcxo_is_radio_controlled = true;
+#ifdef __ZEPHYR__
+        /* SX1262 voltage codes follow the datasheet table, not a linear scale. */
+        switch (DT_PROP(DT_NODELABEL(sx1262), tcxo_voltage))
+        {
+            case 1600: *supply_voltage = SX126X_TCXO_CTRL_1_6V; break;
+            case 1700: *supply_voltage = SX126X_TCXO_CTRL_1_7V; break;
+            case 1800: *supply_voltage = SX126X_TCXO_CTRL_1_8V; break;
+            case 2200: *supply_voltage = SX126X_TCXO_CTRL_2_2V; break;
+            case 2400: *supply_voltage = SX126X_TCXO_CTRL_2_4V; break;
+            case 2700: *supply_voltage = SX126X_TCXO_CTRL_2_7V; break;
+            case 3000: *supply_voltage = SX126X_TCXO_CTRL_3_0V; break;
+            case 3300: *supply_voltage = SX126X_TCXO_CTRL_3_3V; break;
+            default: *supply_voltage = SX126X_TCXO_CTRL_3_0V; break;
+        }
+        *startup_time_in_tick = DT_PROP(DT_NODELABEL(sx1262), tcxo_startup_delay_ms) << 6;
+#else
 		*supply_voltage = SX126X_TCXO_CTRL_3_0V;	//TODO
 		*startup_time_in_tick = RADIO_TCXO_SETUP_TIME;
+#endif
 	}
 	else
 	{

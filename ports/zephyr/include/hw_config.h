@@ -1,0 +1,32 @@
+#ifndef ROPIXON_ZEPHYR_HW_CONFIG_H
+#define ROPIXON_ZEPHYR_HW_CONFIG_H
+
+#include <zephyr/devicetree.h>
+#include "platform_gpio.h"
+
+#define HW_RF_BASE_FREQ DT_PROP(DT_NODELABEL(dongle_hw), rf_base_frequency)
+#if HW_RF_BASE_FREQ < 900000000
+#define HW_RF_FREQ_BAND "868 MHz"
+#else
+#define HW_RF_FREQ_BAND "915 MHz"
+#endif
+#define HW_USE_TCXO (DT_PROP(DT_NODELABEL(sx1262), tcxo_voltage) != 0)
+#if HW_USE_TCXO
+#define HW_RF_OSC_TYPE "TCXO"
+#else
+#define HW_RF_OSC_TYPE "XTAL"
+#endif
+#define HW_BOARD_VERSION_STRING "v2.0 nRF54L05"
+
+#define HW_LED_AT_RX_ON() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_SET)
+#define HW_LED_AT_RX_OFF() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_RESET)
+#define HW_LED_RF_EVENT_ON() HAL_GPIO_WritePin(&platform_led_blue, 1, GPIO_PIN_SET)
+#define HW_LED_RF_EVENT_OFF() HAL_GPIO_WritePin(&platform_led_blue, 1, GPIO_PIN_RESET)
+#define HW_LED_INIT() do \
+{ \
+    HAL_GPIO_WritePin(&platform_led_green, 1, GPIO_PIN_RESET); \
+    HW_LED_AT_RX_OFF(); \
+    HW_LED_RF_EVENT_OFF(); \
+} while (0)
+
+#endif

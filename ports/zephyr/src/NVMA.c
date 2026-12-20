@@ -1,0 +1,438 @@
+/* Ropixon configuration storage. The STM32 NVMA API is retained; one NVS
+ * record commits the complete configuration atomically on the nRF RRAM. */
+#include "main.h"
+#include "NVMA.h"
+
+#include <errno.h>
+#include <zephyr/drivers/flash.h>
+#include <zephyr/fs/nvs.h>
+#include <zephyr/kernel.h>
+#include <zephyr/logging/log.h>
+#include <zephyr/storage/flash_map.h>
+
+LOG_MODULE_REGISTER(nvma, LOG_LEVEL_INF);
+
+#define NVMA_NVS_ID 1
+#define NVMA_STORAGE_VERSION 1
+#define NVMA_SAVED_PACKET_CAPACITY 256
+
+typedef struct
+{
+    uint32_t magic;
+    uint32_t version;
+    uint32_t freq_tx;
+    uint32_t freq_rx;
+    uint32_t tx_power;
+    uint32_t tx_sf;
+    uint32_t rx_sf;
+    uint32_t tx_bw;
+    uint32_t rx_bw;
+    uint32_t tx_iq;
+    uint32_t rx_iq;
+    uint32_t tx_cr;
+    uint32_t rx_cr;
+    uint32_t header_tx;
+    uint32_t header_rx;
+    uint32_t crc_tx;
+    uint32_t crc_rx;
+    uint32_t preamble_tx;
+    uint32_t preamble_rx;
+    uint32_t syncword_tx;
+    uint32_t syncword_rx;
+    uint32_t active_rx_to_uart;
+    uint32_t saved_packet_size;
+    uint32_t tx_period;
+    uint32_t rx_to_uart;
+    uint32_t tx_ldro;
+    uint32_t rx_ldro;
+    uint32_t rx_payload_length;
+    uint32_t uart_baud;
+    uint32_t rx_format;
+    uint8_t saved_packet[NVMA_SAVED_PACKET_CAPACITY];
+} nvma_config_t;
+
+K_MUTEX_DEFINE(eeprom_mutex);
+
+static struct nvs_fs storage;
+static nvma_config_t config;
+static bool init_attempted;
+static bool config_loaded;
+static int init_error;
+
+static void NVMA_Fatal(int result)
+{
+    /* Public setters return void in the original API. Continuing after a
+     * failed durable write would let GSC falsely acknowledge it with OK. */
+    LOG_ERR("Configuration storage failure: %d", result);
+    k_panic();
+}
+
+static void NVMA_RequireReadyLocked(void)
+{
+    if (!storage.ready || !config_loaded || init_error != 0)
+    {
+        NVMA_Fatal(init_error != 0 ? init_error : -ENODEV);
+    }
+}
+
+static nvma_config_t NVMA_Defaults(void)
+{
+    nvma_config_t defaults =
+    {
+        .magic = NVMA_INIT_MAGIC_VALUE,
+        .version = NVMA_STORAGE_VERSION,
+        .freq_tx = NVMA_DEFAULT_FREQ_TX,
+        .freq_rx = NVMA_DEFAULT_FREQ_RX,
+        .tx_power = NVMA_DEFAULT_TX_POWER,
+        .tx_sf = NVMA_DEFAULT_SF,
+        .rx_sf = NVMA_DEFAULT_SF,
+        .tx_bw = NVMA_DEFAULT_BW,
+        .rx_bw = NVMA_DEFAULT_BW,
+        .tx_iq = NVMA_DEFAULT_IQ,
+        .rx_iq = NVMA_DEFAULT_IQ,
+        .tx_cr = NVMA_DEFAULT_CR,
+        .rx_cr = NVMA_DEFAULT_CR,
+        .header_tx = NVMA_DEFAULT_HEADER_MODE,
+        .header_rx = NVMA_DEFAULT_HEADER_MODE,
+        .crc_tx = NVMA_DEFAULT_CRC,
+        .crc_rx = NVMA_DEFAULT_CRC,
+        .preamble_tx = NVMA_DEFAULT_PREAMBLE,
+        .preamble_rx = NVMA_DEFAULT_PREAMBLE,
+        .syncword_tx = NVMA_DEFAULT_SYNC_WORD,
+        .syncword_rx = NVMA_DEFAULT_SYNC_WORD,
+        .tx_period = NVMA_DEFAULT_TX_PERIOD,
+        .rx_to_uart = NVMA_DEFAULT_RX_TO_UART,
+        .tx_ldro = NVMA_DEFAULT_LDRO,
+        .rx_ldro = NVMA_DEFAULT_LDRO,
+        .rx_payload_length = NVMA_DEFAULT_RX_PLDLEN,
+        .uart_baud = NVMA_DEFAULT_UART_BAUD,
+        .rx_format = NVMA_DEFAULT_RX_FORMAT
+    };
+    return defaults;
+}
+
+static int NVMA_WriteLocked(const nvma_config_t *next)
+{
+    ssize_t result = nvs_write(&storage, NVMA_NVS_ID, next, sizeof(*next));
+    if (result < 0)
+    {
+        return (int)result;
+    }
+
+    /* nvs_write returns zero when the value was already stored. Verify both
+     * newly written and unchanged records before acknowledging a setter. */
+    nvma_config_t readback;
+    result = nvs_read(&storage, NVMA_NVS_ID, &readback, sizeof(readback));
+    if (result != sizeof(readback) || memcmp(next, &readback, sizeof(readback)) != 0)
+    {
+        return result < 0 ? (int)result : -EIO;
+    }
+    return 0;
+}
+
+static void NVMA_SaveLocked(void)
+{
+    int result = NVMA_WriteLocked(&config);
+    if (result != 0)
+    {
+        NVMA_Fatal(result);
+    }
+}
+
+void NVMA_Init(void)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    if (init_attempted)
+    {
+        k_mutex_unlock(&eeprom_mutex);
+        return;
+    }
+    init_attempted = true;
+
+    const struct flash_area *area = NULL;
+    init_error = flash_area_open(FIXED_PARTITION_ID(storage_partition), &area);
+    if (init_error == 0 && !device_is_ready(area->fa_dev))
+    {
+        init_error = -ENODEV;
+    }
+
+    struct flash_pages_info page;
+    if (init_error == 0)
+    {
+        init_error = flash_get_page_info_by_offs(area->fa_dev, area->fa_off, &page);
+    }
+    if (init_error == 0)
+    {
+        if (page.size > UINT16_MAX || page.size < 1024 ||
+            area->fa_off % page.size != 0 || area->fa_size % page.size != 0 ||
+            area->fa_size / page.size < 2 || area->fa_size / page.size > UINT16_MAX)
+        {
+            init_error = -EINVAL;
+        }
+        else
+        {
+            storage.flash_device = area->fa_dev;
+            storage.offset = area->fa_off;
+            storage.sector_size = page.size;
+            storage.sector_count = area->fa_size / page.size;
+            init_error = nvs_mount(&storage);
+        }
+    }
+
+    if (init_error == 0)
+    {
+        ssize_t result = nvs_read(&storage, NVMA_NVS_ID, &config, sizeof(config));
+        if (result == -ENOENT)
+        {
+            /* A new NVS has no record. InitDefaults writes the first one. */
+            config_loaded = false;
+        }
+        else if (result != sizeof(config))
+        {
+            init_error = result < 0 ? (int)result : -EBADMSG;
+        }
+        else if (config.magic != NVMA_INIT_MAGIC_VALUE ||
+                 config.version != NVMA_STORAGE_VERSION ||
+                 config.saved_packet_size > sizeof(config.saved_packet))
+        {
+            /* Do not silently erase an incompatible or damaged record. */
+            init_error = -EBADMSG;
+        }
+        else
+        {
+            config_loaded = true;
+        }
+    }
+
+    if (area != NULL)
+    {
+        flash_area_close(area);
+    }
+    if (init_error != 0)
+    {
+        LOG_ERR("Cannot initialize configuration storage: %d", init_error);
+    }
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+bool NVMA_InitDefaults(void)
+{
+    NVMA_Init();
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    if (init_error != 0 || !storage.ready)
+    {
+        k_mutex_unlock(&eeprom_mutex);
+        return false;
+    }
+    if (!config_loaded)
+    {
+        nvma_config_t defaults = NVMA_Defaults();
+        init_error = NVMA_WriteLocked(&defaults);
+        if (init_error == 0)
+        {
+            config = defaults;
+            config_loaded = true;
+        }
+        else
+        {
+            LOG_ERR("Cannot persist default configuration: %d", init_error);
+        }
+    }
+    bool success = config_loaded && init_error == 0;
+    k_mutex_unlock(&eeprom_mutex);
+    return success;
+}
+
+bool NVMA_FactoryReset(void)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    if (init_error != 0 || !storage.ready)
+    {
+        k_mutex_unlock(&eeprom_mutex);
+        return false;
+    }
+
+    /* One new record is the reset transaction. A power interruption leaves
+     * either the preceding configuration or all defaults, never half of each. */
+    nvma_config_t defaults = NVMA_Defaults();
+    int result = NVMA_WriteLocked(&defaults);
+    if (result == 0)
+    {
+        config = defaults;
+        config_loaded = true;
+    }
+    else
+    {
+        LOG_ERR("Factory reset persistence failed: %d", result);
+    }
+    k_mutex_unlock(&eeprom_mutex);
+    return result == 0;
+}
+
+#define NVMA_SCALAR_ACCESSORS(name, member, value_type)           \
+    void NVMA_Set_##name(value_type value)                       \
+    {                                                           \
+        k_mutex_lock(&eeprom_mutex, K_FOREVER);                   \
+        NVMA_RequireReadyLocked();                              \
+        config.member = value;                                  \
+        NVMA_SaveLocked();                                      \
+        k_mutex_unlock(&eeprom_mutex);                           \
+    }                                                           \
+    void NVMA_Get_##name(value_type *value)                      \
+    {                                                           \
+        k_mutex_lock(&eeprom_mutex, K_FOREVER);                   \
+        NVMA_RequireReadyLocked();                              \
+        *value = (value_type)config.member;                      \
+        k_mutex_unlock(&eeprom_mutex);                           \
+    }
+
+NVMA_SCALAR_ACCESSORS(LR_Freq_TX, freq_tx, uint32_t)
+NVMA_SCALAR_ACCESSORS(LR_Freq_RX, freq_rx, uint32_t)
+NVMA_SCALAR_ACCESSORS(LR_TX_Power, tx_power, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_TX_SF, tx_sf, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_RX_SF, rx_sf, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_TX_BW, tx_bw, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_RX_BW, rx_bw, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_TX_IQ, tx_iq, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_RX_IQ, rx_iq, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_TX_CR, tx_cr, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_RX_CR, rx_cr, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_HeaderMode_TX, header_tx, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_HeaderMode_RX, header_rx, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_CRC_TX, crc_tx, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_CRC_RX, crc_rx, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_PreamSize_TX, preamble_tx, uint16_t)
+NVMA_SCALAR_ACCESSORS(LR_PreamSize_RX, preamble_rx, uint16_t)
+NVMA_SCALAR_ACCESSORS(LR_SyncWord_TX, syncword_tx, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_SyncWord_RX, syncword_rx, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_Active_RX_To_UART, active_rx_to_uart, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_TX_Period_TX, tx_period, uint32_t)
+NVMA_SCALAR_ACCESSORS(LR_TX_LDRO, tx_ldro, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_RX_LDRO, rx_ldro, uint8_t)
+NVMA_SCALAR_ACCESSORS(LR_RX_PldLen, rx_payload_length, uint8_t)
+
+#undef NVMA_SCALAR_ACCESSORS
+
+void NVMA_Set_LR_Pckt_Size(uint16_t size)
+{
+    if (size > NVMA_SAVED_PACKET_CAPACITY)
+    {
+        NVMA_Fatal(-EINVAL);
+    }
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    config.saved_packet_size = size;
+    NVMA_SaveLocked();
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Get_LR_Saved_Pckt_Size(uint16_t *size)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    *size = config.saved_packet_size;
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Set_LR_TX_RF_PCKT(uint8_t *pckt, size_t size)
+{
+    if (size > NVMA_SAVED_PACKET_CAPACITY || (size != 0 && pckt == NULL))
+    {
+        NVMA_Fatal(-EINVAL);
+    }
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    if (size != 0)
+    {
+        memcpy(config.saved_packet, pckt, size);
+    }
+    NVMA_SaveLocked();
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Get_LR_TX_RF_PCKT(uint8_t *pckt, size_t size)
+{
+    if (size > NVMA_SAVED_PACKET_CAPACITY || (size != 0 && pckt == NULL))
+    {
+        NVMA_Fatal(-EINVAL);
+    }
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    if (size != 0)
+    {
+        memcpy(pckt, config.saved_packet, size);
+    }
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Set_RX_To_UART(uint8_t active)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    config.rx_to_uart = active;
+    NVMA_SaveLocked();
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Get_RX_TO_UART(uint8_t *active)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    *active = config.rx_to_uart;
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+bool NVMA_Is_Valid_Baud(uint32_t baud)
+{
+    const uint32_t valid_bauds[] = {9600, 19200, 38400, 57600, 115200, 230400};
+    for (size_t i = 0; i < ARRAY_SIZE(valid_bauds); i++)
+    {
+        if (baud == valid_bauds[i])
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+void NVMA_Set_UART_Baud(uint32_t baud)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    config.uart_baud = baud;
+    NVMA_SaveLocked();
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Get_UART_Baud(uint32_t *baud)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    *baud = config.uart_baud;
+    k_mutex_unlock(&eeprom_mutex);
+    if (!NVMA_Is_Valid_Baud(*baud))
+    {
+        *baud = NVMA_DEFAULT_UART_BAUD;
+    }
+}
+
+void NVMA_Set_RX_Format(uint8_t format)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    config.rx_format = format;
+    NVMA_SaveLocked();
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Get_RX_Format(uint8_t *format)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    *format = config.rx_format;
+    k_mutex_unlock(&eeprom_mutex);
+    if (*format > RX_FORMAT_ASCII)
+    {
+        *format = RX_FORMAT_HEX;
+    }
+}
