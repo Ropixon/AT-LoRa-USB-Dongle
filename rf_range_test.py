@@ -42,6 +42,14 @@ TEST_FREQUENCY = 869525000
 BAUD_RATES_TO_TRY = [115200, 230400]  # Try common baud rate first, then max supported
 TARGET_BAUD_RATE = 230400  # Target baud rate to set after detection (max supported by dongle)
 TIMEOUT = 5.0  # seconds
+RX_SETTLE_S = 0.15  # pause after RX configuration before anything is transmitted
+RX_PROCESSING_MARGIN_MS = 300  # UART + radio start + processing + USB on top of TOA (measured ~50-60 ms)
+
+# USB-UART converters used on the dongles: (VID, PID) -> board
+DONGLE_USB_IDS = {
+    (0x10C4, 0xEA60): "dongle rev 0/1 (Silicon Labs CP210x)",
+    (0x1A86, 0x55D3): "dongle rev 2 (WCH CH343P)",
+}
 
 # RF Parameters to test
 SF_RANGE = [ 7,8]  # SF5 to SF12
@@ -797,40 +805,50 @@ def test_eeprom_storage(tx_dongle: ATLoraDongle, rx_dongle: ATLoraDongle) -> boo
     logger.info("="*70)
     
     aux_tests_passed = True
-    
-    # Test basic GPIO control - AT+AUX možná není implementováno v FW (jen PWM)
-    logger.info("Testing basic GPIO control (AT+AUX)...")
-    gpio_test_passed = False
-    for pin in [1, 4, 8]:  # Test a few pins
-        # Turn ON
-        if not tx_dongle.set_aux_gpio(pin, "1"):
-            logger.warning(f"  ! AUX{pin} ON failed (možná není implementováno v FW)")
-        else:
-            logger.info(f"  ✓ AUX{pin} ON")
-            gpio_test_passed = True
 
-        # Turn OFF
-        if not tx_dongle.set_aux_gpio(pin, "0"):
-            logger.warning(f"  ! AUX{pin} OFF failed")
-        else:
-            logger.info(f"  ✓ AUX{pin} OFF")
-            gpio_test_passed = True
-    
-    if not gpio_test_passed:
-        logger.warning("  ! AT+AUX basic control není implementováno (to je OK, jen PWM je důležité)")
-    
-    # Test PWM on one pin
-    if tx_dongle.set_aux_pwm(1, 1, 50):  # 1Hz, 50% duty
-        logger.info("  ✓ AUX1 PWM started (1Hz, 50%)")
-        if tx_dongle.stop_aux_pwm(1):
-            logger.info("  ✓ AUX1 PWM stopped")
-        else:
-            logger.error("  ✗ AUX1 PWM stop failed")
-            aux_tests_passed = False
+    # Board rev 2 firmware has no AUX pins mapped and does not report the AUX capability.
+    # No capabilities at all means old firmware without AT+CAPS, which does have AUX.
+    caps = tx_dongle.get_caps()
+    aux_supported = not caps or "AUX" in caps
+
+    if not aux_supported:
+        logger.info("  - Skipped, firmware does not report the AUX capability")
     else:
-        logger.error("  ✗ AUX1 PWM start failed")
-        aux_tests_passed = False
-    
+
+        # Test basic GPIO control - AT+AUX možná není implementováno v FW (jen PWM)
+        logger.info("Testing basic GPIO control (AT+AUX)...")
+        gpio_test_passed = False
+        for pin in [1, 4, 8]:  # Test a few pins
+            # Turn ON
+            if not tx_dongle.set_aux_gpio(pin, "1"):
+                logger.warning(f"  ! AUX{pin} ON failed (možná není implementováno v FW)")
+            else:
+                logger.info(f"  ✓ AUX{pin} ON")
+                gpio_test_passed = True
+
+            # Turn OFF
+            if not tx_dongle.set_aux_gpio(pin, "0"):
+                logger.warning(f"  ! AUX{pin} OFF failed")
+            else:
+                logger.info(f"  ✓ AUX{pin} OFF")
+                gpio_test_passed = True
+
+        if not gpio_test_passed:
+            logger.warning("  ! AT+AUX basic control není implementováno (to je OK, jen PWM je důležité)")
+
+        # Test PWM on one pin
+        if tx_dongle.set_aux_pwm(1, 1, 50):  # 1Hz, 50% duty
+            logger.info("  ✓ AUX1 PWM started (1Hz, 50%)")
+            if tx_dongle.stop_aux_pwm(1):
+                logger.info("  ✓ AUX1 PWM stopped")
+            else:
+                logger.error("  ✗ AUX1 PWM stop failed")
+                aux_tests_passed = False
+        else:
+            logger.error("  ✗ AUX1 PWM start failed")
+            aux_tests_passed = False
+
+
     # Test RX format switching
     logger.info("\n" + "="*70)
     logger.info("RX FORMAT TEST")
@@ -965,7 +983,9 @@ def test_eeprom_storage(tx_dongle: ATLoraDongle, rx_dongle: ATLoraDongle) -> boo
         logger.error("   - Saved packet: Check EEPROM storage size and read/write logic")
         logger.error("   - Run with --debug for detailed responses")
     
-    if aux_tests_passed:
+    if not aux_supported:
+        logger.info("- AUX GPIO TESTS SKIPPED")
+    elif aux_tests_passed:
         logger.info("✓ AUX GPIO TESTS PASSED")
     else:
         logger.error("✗ AUX GPIO TESTS FAILED")
@@ -1202,13 +1222,16 @@ def print_lbt_summary(results: List[Tuple[str, bool, str]]):
     print("="*140 + "\n")
 
 
-def find_silicon_labs_ports() -> List[str]:
-    """Find COM ports with Silicon Labs devices"""
+def find_dongle_ports() -> List[str]:
+    """Find COM ports of AT LoRa Dongles by their USB-UART converter"""
     ports = []
     for port in serial.tools.list_ports.comports():
-        if "Silicon Labs" in port.description or "CP210" in port.description:
+        board = DONGLE_USB_IDS.get((port.vid, port.pid))
+        if board is None and ("Silicon Labs" in port.description or "CP210" in port.description):
+            board = "Silicon Labs"
+        if board is not None:
             ports.append(port.device)
-            logger.info(f"Found Silicon Labs device: {port.device} - {port.description}")
+            logger.info(f"Found {board}: {port.device} - {port.description}")
     return ports
 
 
@@ -1241,7 +1264,10 @@ def run_single_test(tx_dongle: ATLoraDongle, rx_dongle: ATLoraDongle,
         result.error_msg = "RX configuration failed"
         return result
 
-    # Configure TX (no delay needed - RX is ready immediately after config)
+    # The receiver confirms the settings slightly before it listens with them again
+    time.sleep(RX_SETTLE_S)
+
+    # Configure TX
     if not tx_dongle.configure_tx(sf, bw, freq, cr=cr, power=power, iq_inv=iq_inv, ldro=ldro,
                                    header_mode=header_mode, crc=crc, preamble=preamble):
         result.error_msg = "TX configuration failed"
@@ -1256,10 +1282,11 @@ def run_single_test(tx_dongle: ATLoraDongle, rx_dongle: ATLoraDongle,
     else:
         logger.info(f"TOA: {toa_ms} ms (from firmware)")
     
-    # Timeout = TOA + 60% margin (minimum 100ms for command processing)
-    rx_timeout_ms = max(100, toa_ms * 1.6)
+    # Besides the time on air, the packet needs time for UART, radio start, processing
+    # in both dongles and USB. That part does not scale with TOA, so add it as a constant.
+    rx_timeout_ms = toa_ms * 1.1 + RX_PROCESSING_MARGIN_MS
     rx_timeout_s = rx_timeout_ms / 1000
-    logger.info(f"RX timeout set to: {rx_timeout_ms:.0f} ms (TOA {toa_ms} ms + 60%)")
+    logger.info(f"RX timeout set to: {rx_timeout_ms:.0f} ms (TOA {toa_ms} ms + 10% + {RX_PROCESSING_MARGIN_MS} ms processing)")
     
     # Clear RX buffer before sending
     rx_dongle.serial.reset_input_buffer()
@@ -1271,7 +1298,7 @@ def run_single_test(tx_dongle: ATLoraDongle, rx_dongle: ATLoraDongle,
         return result
     result.tx_time_ms = (time.time() - tx_start) * 1000
     
-    # Wait for RX packet (timeout starts from TX command)
+    # Wait for RX packet (timeout starts after the TX command is confirmed)
     success, received, rssi = rx_dongle.wait_for_rx_packet(timeout=rx_timeout_s)
     actual_wait_time = time.time() - tx_start
     result.rx_time_ms = actual_wait_time  # Total time from TX start
@@ -1405,11 +1432,11 @@ def main():
     print("  AT LoRa Dongle RF Range Test")
     print("#"*60 + "\n")
     
-    # Find Silicon Labs COM ports
-    ports = find_silicon_labs_ports()
+    # Find dongle COM ports
+    ports = find_dongle_ports()
     
     if len(ports) < 2:
-        logger.error(f"Need 2 Silicon Labs devices, found {len(ports)}")
+        logger.error(f"Need 2 dongles (CP210x or CH343), found {len(ports)}")
         logger.error("Please connect both AT LoRa Dongles")
         sys.exit(1)
     
