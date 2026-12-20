@@ -4,7 +4,7 @@
 
 Tento repozitář obsahuje firmware USB LoRa donglu se STM32L071, rádiem SX1262 a FreeRTOS. Přes sériové AT příkazy poskytuje přenos RAW LoRa paketů a ovládání rádia a AUX pinů. Síťovou logiku RopixNet řeší host; nepřidávej ji do donglu bez zadání.
 
-V pracovním stromu RopixNet platí také nadřazené pokyny v `../../AGENTS.md`.
+V pracovním stromu RopixNet platí také nadřazené pokyny v `../../../AGENTS.md`.
 
 ## Orientace v projektu
 
