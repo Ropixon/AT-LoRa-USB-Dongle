@@ -16,7 +16,7 @@ spustí FreeRTOS prostřednictvím `Core/Src/freertos.c`. Aplikace má dvě hlav
 
 | Část | Odpovědnost a vlastnictví |
 |---|---|
-| `TaskMain`, `StartTaskCore()`, `main_task()` | AT handlery, systémové příkazy, AUX, formátování odpovědí a RF událostí; vlastní `main_ctx_t`. |
+| `TaskMain`, `StartTaskCore()`, `main_task()` | AT handlery, systémové příkazy, formátování odpovědí a RF událostí; vlastní `main_ctx_t`. |
 | `TaskRF`, `StartTaskRF()`, `radio_task()` | Inicializace a veškeré SPI operace SX1262, RX/TX/CAD/LBT a jeho časování; vlastní `radio_context_t`. |
 | `queueMain` | Příkazy z AT parseru a zprávy rádia směřující do Main tasku. |
 | `queueRadio` | Příkazy z Main tasku, oznámení DIO1 a časovačů směřující do RF tasku. |
@@ -36,8 +36,6 @@ Společně se překládají zejména:
 
 - `Modules/ATInterface/AT_cmd.c`: tabulka příkazů, parser, jednoduché systémové handlery.
 - `Modules/Tasks/MainTask/Main_task.c` a `general_sys_cmd.c`: validace, handlery a odpovědi.
-- `Modules/Tasks/MainTask/auxPin_logic.c`: společný softwarový PWM engine;
-  STM32 část HW PWM se na Zephyru nepřekládá.
 - `Modules/Tasks/RFTask/RF_Task.c` a `Modules/RF/Src/radio_user.c`: původní úloha a RF automaty.
 - Semtech `sx126x.c`, `ral_sx126x.c`, `ralf_sx126x.c` a související přenositelné zdroje.
 - `Core/Src/Constrain.c` a společné definice v `Core/Inc/app_common.h`.
@@ -119,9 +117,11 @@ V `../HW/REV2_0/` jsou navíc BOM, osazovací plán a Gerbery; BOM potvrzuje
 nRF54L05 a CH343P. Výřez rádia neukazuje zapojení USB–UART, LED ani AUX.
 Červená a modrá LED na desce při testu blikaly; jejich klidový stav (polarita
 aktivní HIGH v DTS) nebyl samostatně potvrzen.
-AUX nemá dodanou mapu: `auxPins` proto neobsahuje skutečné GPIO, příkazy
-zůstávají rozpoznané, ale vracejí stávající chyby handlerů. Capability tokeny
-`AUX` a `AUX_PWM_HW` se na této platformě neinzerují. Starší PDF v `Hardware/`
+Deska rev 2 nemá zapojené AUX piny, proto je firmware pro ni vůbec neobsahuje
+(`HW_HAS_AUX_PINS 0` v `include/hw_config.h`). `AT+AUX`, `AT+AUX_PULSE` a
+`AT+AUX_PULSE_STOP` odpovídají `ERROR - Unknown command`, chybí v `AT+HELP`
+a capability tokeny `AUX` a `AUX_PWM_HW` se neinzerují. `auxPin_logic.c` se
+na Zephyru nepřekládá. Starší PDF v `Hardware/`
 patří STM32 desce.
 
 ## Připojení k PC a kompatibilita hosta
@@ -340,7 +340,7 @@ byl přesunut z UART ISR do sériového vlákna, protože některé jeho
 handlery čekají, zapisují konfiguraci nebo restartují MCU.
 
 Rozdíly viditelné pro hosta jsou nový COM převodník, identita HW/UID a
-dočasná nedostupnost AUX capability. Diagnostika je oddělena na LOG UART.
+chybějící AUX piny (capability `AUX`). Diagnostika je oddělena na LOG UART.
 Kopie parametrů parseru je na Zephyru ohraničena skutečnou délkou řetězce
 místo původní délky celého příkazu. `AT_cmd_t` zde není `packed`, protože
 jde o vnitřní kontext s ukazateli, nikoli formát paketu; vyžaduje správné
@@ -349,5 +349,5 @@ nemění. Členy zpráv a identifikátory se přesunuly z `main.h` do společné
 `app_common.h`, aby nezávisely na STM32 hlavičkách.
 Zapojení rádiové části potvrzuje dodaný výřez schématu, neproběhlo však
 měření na desce. XTAL/TCXO se volí sestavením podle osazené varianty;
-polarita LED a mapa AUX nadále čekají na další podklady. Žádné tvrzení o
+klidová polarita LED nadále čeká na další podklady. Žádné tvrzení o
 úspěšném TX/RX nebo obnově konfigurace na nové desce zatím z portu nevyplývá.

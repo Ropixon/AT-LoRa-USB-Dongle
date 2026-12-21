@@ -10,7 +10,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/), versions follow
 - Native Zephyr UART, SPI/GPIO, queue, synchronization and serialized timer adapters; persistent configuration in an atomic NVS record in a dedicated 16 KiB RRAM partition. Diagnostics use UART30 separately from AT UART20.
 - On board rev 2 (nRF54L05), which has no green heartbeat LED, the blue LED blinks three times after start-up once the radio is initialized.
 ### Changed
-- On nRF54L05, command parsing runs in a serial worker instead of an ISR; identity retains the host-required 24 hexadecimal UID characters by extending the Nordic 64-bit identifier with zeroes. Unmapped AUX commands return errors and `AUX`/`AUX_PWM_HW` capabilities are omitted. See [port status and verification](ports/zephyr/README.md) for wiring assumptions and pending hardware checks.
+- On nRF54L05, command parsing runs in a serial worker instead of an ISR; identity retains the host-required 24 hexadecimal UID characters by extending the Nordic 64-bit identifier with zeroes. Board rev 2 has no AUX pins wired, so `AT+AUX`, `AT+AUX_PULSE` and `AT+AUX_PULSE_STOP` are not built for it: they answer `ERROR - Unknown command`, are missing from `AT+HELP`, and the `AUX`/`AUX_PWM_HW` capabilities are omitted. See [port status and verification](ports/zephyr/README.md) for wiring assumptions and pending hardware checks.
 
 ## [1.4.0] - 2026-11-07
 ### Added

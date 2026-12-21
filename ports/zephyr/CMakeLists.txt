@@ -53,7 +53,6 @@ target_sources(app PRIVATE
     ${FW_ROOT}/Modules/ATInterface/AT_cmd.c
     ${FW_ROOT}/Modules/Tasks/MainTask/Main_task.c
     ${FW_ROOT}/Modules/Tasks/MainTask/general_sys_cmd.c
-    ${FW_ROOT}/Modules/Tasks/MainTask/auxPin_logic.c
     ${FW_ROOT}/Modules/Tasks/RFTask/RF_Task.c
     ${FW_ROOT}/Modules/RF/Src/radio_user.c
     ${FW_ROOT}/Modules/RF/SX1262/Src/lr_fhss_mac.c

@@ -3,7 +3,7 @@
 The original STM32/FreeRTOS build remains at the repository root. The separate
 [nRF54L05/Zephyr target](ports/zephyr/README.md) shares the AT parser, command
 handlers and RF tasks. Its board wiring and hardware verification status are
-documented there; AUX pins require a confirmed new-board pin map.
+documented there; board rev 2 has no AUX pins, so the AUX commands are not available on it.
 
 **Send and receive RAW LoRa packets directly from your PC - no firmware coding required.**
 

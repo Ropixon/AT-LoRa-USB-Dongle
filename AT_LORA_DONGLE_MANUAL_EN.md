@@ -2,7 +2,7 @@
 
 This manual describes the original STM32 dongle. The separate nRF54L05/Zephyr
 target keeps the AT and RF interface; its CH343P USB–UART transport, separate
-diagnostic UART, unmapped AUX pins and hardware verification status are covered
+diagnostic UART, missing AUX pins (no AUX commands on board rev 2) and hardware verification status are covered
 in the [port documentation](ports/zephyr/README.md).
 
 [Product overview and quick start](README.md) · [Czech user manual](AT_LORA_DONGLE_MANUAL.md) · [Firmware changelog](CHANGELOG.md)

@@ -17,6 +17,8 @@
 #define HW_RF_OSC_TYPE "XTAL"
 #endif
 #define HW_BOARD_VERSION_STRING "v2.0 nRF54L05"
+/* Board rev 2 has no AUX pins wired: the AUX commands are not built at all. */
+#define HW_HAS_AUX_PINS 0
 
 #define HW_LED_AT_RX_ON() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_SET)
 #define HW_LED_AT_RX_OFF() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_RESET)

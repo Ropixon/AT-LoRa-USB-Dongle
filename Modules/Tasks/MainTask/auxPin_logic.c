@@ -11,11 +11,6 @@
 // aux7 (PA3/TIM21_CH2) and aux8 (PA2/TIM2_CH3): true hardware PWM peripherals,
 // each on its own timer instance so their frequencies are fully independent.
 
-#ifdef __ZEPHYR__
-/* No AUX pins are specified for this board. Keep the application engine shared;
- * unmapped commands are rejected before reaching GPIO or PWM operations. */
-AUX_PinControl_t auxPins[AUX_PINS_COUNT];
-#else
 AUX_PinControl_t auxPins[AUX_PINS_COUNT] = {
     {aux1_GPIO_Port, aux1_Pin}, // index 0
     {aux2_GPIO_Port, aux2_Pin}, // index 1
@@ -27,16 +22,9 @@ AUX_PinControl_t auxPins[AUX_PINS_COUNT] = {
     {aux8_GPIO_Port, aux8_Pin}  // index 7 - HW PWM (TIM2_CH3)
 };
 
-#endif
-
 bool AUX_IsHwPwmPin(uint8_t index)
 {
-#ifdef __ZEPHYR__
-    UNUSED(index);
-    return false;
-#else
     return index == 6 || index == 7;
-#endif
 }
 
 // ---------------------------------------------------------------------------
@@ -156,7 +144,6 @@ static void AUX_SwPwm_Stop(uint8_t index)
 // HW engine (aux7/aux8): true hardware PWM via HAL, one timer instance per pin
 // ---------------------------------------------------------------------------
 
-#ifndef __ZEPHYR__
 #define AUX_HW_TIMCLK_HZ 32000000UL // APB clock feeding TIM2/TIM21 (SystemClock_Config)
 
 static TIM_HandleTypeDef auxHtimAux8; // TIM2,  aux8 / PA2, channel 3
@@ -255,8 +242,6 @@ static void AUX_HwPwm_Stop(uint8_t index)
     __HAL_TIM_SET_COMPARE(htim, channel, 0);
 }
 
-#endif /* !__ZEPHYR__ */
-
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -265,10 +250,8 @@ void AUX_InitTimers(void)
 {
     for (uint8_t i = 0; i < AUX_PINS_COUNT; i++)
     {
-        if (AUX_IsHwPwmPin(i) || auxPins[i].port == NULL)
-        {
+        if (AUX_IsHwPwmPin(i))
             continue;
-        }
 
         if (auxSwState[i].timer == NULL)
         {
@@ -282,24 +265,16 @@ void AUX_InitTimers(void)
         }
     }
 
-#ifndef __ZEPHYR__
     AUX_HwPwm_Init();
-#endif
 }
 
 void AUX_StartPWM(uint8_t index, uint32_t freq_hz, uint8_t duty)
 {
-    if (index >= AUX_PINS_COUNT || auxPins[index].port == NULL)
-    {
-        return;
-    }
-#ifndef __ZEPHYR__
     if (AUX_IsHwPwmPin(index))
     {
         AUX_HwPwm_Start(index, freq_hz, duty);
         return;
     }
-#endif
 
     uint32_t period_ticks = (freq_hz == 0) ? 0 : (configTICK_RATE_HZ / freq_hz);
     if (period_ticks < 1) period_ticks = 1;
@@ -309,17 +284,11 @@ void AUX_StartPWM(uint8_t index, uint32_t freq_hz, uint8_t duty)
 
 void AUX_StopPWM(uint8_t index)
 {
-    if (index >= AUX_PINS_COUNT || auxPins[index].port == NULL)
-    {
-        return;
-    }
-#ifndef __ZEPHYR__
     if (AUX_IsHwPwmPin(index))
     {
         AUX_HwPwm_Stop(index);
         return;
     }
-#endif
 
     AUX_SwPwm_Stop(index);
 }

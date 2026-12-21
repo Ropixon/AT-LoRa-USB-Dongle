@@ -96,4 +96,7 @@
     #error "No board revision defined!"
 #endif
 
+/* Both STM32 board revisions route aux1-aux8 to the connector. */
+#define HW_HAS_AUX_PINS 1
+
 #endif /* HW_CONFIG_H */

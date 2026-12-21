@@ -2,7 +2,7 @@
 
 Tato příručka popisuje původní STM32 dongle. Samostatný cíl nRF54L05/Zephyr
 zachovává AT a RF rozhraní; odlišný USB–UART CH343P, samostatný diagnostický UART,
-nepřiřazené AUX piny a stav HW ověření uvádí [dokumentace portu](ports/zephyr/README.md).
+chybějící AUX piny (příkazy AUX na desce rev 2 nejsou) a stav HW ověření uvádí [dokumentace portu](ports/zephyr/README.md).
 
 ## Co je AT LoRa Dongle?
 

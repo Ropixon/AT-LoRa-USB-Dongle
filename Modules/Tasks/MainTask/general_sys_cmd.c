@@ -19,7 +19,9 @@
 #include "AT_cmd.h"
 #include "radio_user.h"
 #include <errno.h>
+#if HW_HAS_AUX_PINS
 #include "auxPin_logic.h"
+#endif
 
 #define RESPONSE_BUFF_SIZE  32
 
@@ -71,9 +73,11 @@ static bool GetCommandLimits(eATCommands cmd, int32_t *minValue, int32_t *maxVal
 static uint8_t HexStringToByteArray(const char *hexStr, uint8_t *byteArray, size_t byteArraySize);
 static void ByteArrayToHexString(const uint8_t *byteArray, size_t arraySize, char *hexStr, size_t hexStrSize);
 static bool _GSC_Handle_RX_TO_UART(uint8_t *data, uint8_t size);
+#if HW_HAS_AUX_PINS
 static bool _GSC_Handle_AUX_PIN_PWM(uint8_t *data, uint8_t size);
 static bool _GSC_Handle_AUX_PIN_SET(uint8_t *data, uint8_t size);
 static bool _GSC_Handle_AUX_STOP(uint8_t *data, uint8_t size);
+#endif
 static void RxReconfigTimerCallback(TimerHandle_t xTimer);
 // static void TriggerRxReconfig(void);  // Currently unused
 void PeriodicTxTimerCallback(TimerHandle_t xTimer);  // Non-static - used in Main_task.c
@@ -1746,6 +1750,7 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
             break;
         }
 
+#if HW_HAS_AUX_PINS
         case SYS_CMD_AUX_SET:
             if(_GSC_Handle_AUX_PIN_SET(data, size) == false)
             {
@@ -1770,6 +1775,7 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
             }
         
             break;
+#endif
 
         case SYS_CMD_UART_BAUD:
         {
@@ -1997,6 +2003,7 @@ static bool _GSC_Handle_RX_TO_UART(uint8_t *data, uint8_t size)
     return true;
 }
 
+#if HW_HAS_AUX_PINS
 static bool _GSC_Handle_AUX_PIN_SET(uint8_t *data, uint8_t size)
 {
     (void)size;
@@ -2011,12 +2018,6 @@ static bool _GSC_Handle_AUX_PIN_SET(uint8_t *data, uint8_t size)
         return false;
     }
     pin -= 1; // uživatel zadává 1-8, indexujeme 0-7
-#ifdef __ZEPHYR__
-    if (auxPins[pin].port == NULL)
-    {
-        return false;
-    }
-#endif
 
     token = strtok(NULL, ",");
     if (!token || !AT_ParseUint8((uint8_t*)token, &state, 1)) {
@@ -2055,12 +2056,6 @@ static bool _GSC_Handle_AUX_PIN_PWM(uint8_t *data, uint8_t size)
         return false;
     }
     pin -= 1; // uživatel zadává 1-8, indexujeme 0-7
-#ifdef __ZEPHYR__
-    if (auxPins[pin].port == NULL)
-    {
-        return false;
-    }
-#endif
 
     uint32_t fmin = AUX_IsHwPwmPin(pin) ? AUX_PWM_HW_MIN_FREQ_HZ : AUX_PWM_SW_MIN_FREQ_HZ;
     uint32_t fmax = AUX_IsHwPwmPin(pin) ? AUX_PWM_HW_MAX_FREQ_HZ : AUX_PWM_SW_MAX_FREQ_HZ;
@@ -2115,13 +2110,7 @@ static bool _GSC_Handle_AUX_STOP(uint8_t *data, uint8_t size)
     }
     pin -= 1;
 
-#ifdef __ZEPHYR__
-    if (auxPins[pin].port == NULL)
-    {
-        return false;
-    }
-#endif
-
     AUX_StopPWM(pin);
     return true;
 }
+#endif /* HW_HAS_AUX_PINS */

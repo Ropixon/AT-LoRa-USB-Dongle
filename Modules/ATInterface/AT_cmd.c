@@ -17,7 +17,9 @@
 #include "Main_task.h"
 #include "semphr.h"
 #include "NVMA.h"
+#if HW_HAS_AUX_PINS
 #include "auxPin_logic.h"
+#endif
 
 
 /**
@@ -109,10 +111,12 @@ const AT_Command_Struct AT_Commands[] = {
     {"AT+RF_GET_TOA",               NULL,               SYS_CMD_RF_GET_TOA,                  "AT+RF_GET_TOA - Get TOA (TX config)",             "=<packet_size_bytes>"},
     {"AT+RF_GET_TSYM",              NULL,               SYS_CMD_RF_GET_TSYM,                 "AT+RF_GET_TSYM - Get symbol time in us (TX config)", ""},
     
+#if HW_HAS_AUX_PINS
     /* AUX GPIO commands */
     {"AT+AUX",            NULL, SYS_CMD_AUX_SET,   "AT+AUX - Set AUX pin state", "=<pin:1-8>,<state:0|1>"},
     {"AT+AUX_PULSE",      NULL, SYS_CMD_AUX_PULSE, "AT+AUX_PULSE - Start PWM on AUX pin", "=<pin:1-8>,<freq_hz:1-(tick_rate/2) aux1-6 [SW timer, duty may be rounded near 0/100%, see WARN], 1-320000 aux7/8 [HW PWM]>,<duty%:0-100>"},
     {"AT+AUX_PULSE_STOP", NULL, SYS_CMD_AUX_STOP,  "AT+AUX_PULSE_STOP - Stop PWM on AUX pin", "=<pin:1-8>"},
+#endif
     /* System commands */
     {"AT+UART_BAUD",                NULL,               SYS_CMD_UART_BAUD,                   "AT+UART_BAUD - Set UART baud rate", "=9600|19200|38400|57600|115200|230400, ?"},
     
@@ -349,6 +353,7 @@ static void AT_HandleHelp(char *params)
         }
     }
 
+#if HW_HAS_AUX_PINS
     // AUX sekce
     AT_SendStringResponse("\r\n--- AUX GPIO ---\r\n");
     for (uint16_t i = 0; i < sizeof(AT_Commands) / sizeof(AT_Command_Struct); i++) {
@@ -362,6 +367,7 @@ static void AT_HandleHelp(char *params)
             AT_SendStringResponse("\r\n");
         }
     }
+#endif
 
     // Asynchronni notifikace (nejsou to prikazy)
     AT_SendStringResponse("\r\n--- Async notifications ---\r\n");
@@ -420,10 +426,10 @@ static void AT_HandleCaps(char *params)
 {
     UNUSED(params);
 
-#ifdef __ZEPHYR__
-    AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,UART_BAUD\r\n");
-#else
+#if HW_HAS_AUX_PINS
     AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,AUX,AUX_PWM_HW,UART_BAUD\r\n");
+#else
+    AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,UART_BAUD\r\n");
 #endif
 }
 
