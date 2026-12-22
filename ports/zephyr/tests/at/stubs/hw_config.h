@@ -6,4 +6,5 @@
 #define HW_BOARD_VERSION_STRING "host-test"
 #define HW_HAS_AUX_PINS 0
 #define HW_HAS_GREEN_LED 0
+#define HW_HAS_GFSK 0
 #endif

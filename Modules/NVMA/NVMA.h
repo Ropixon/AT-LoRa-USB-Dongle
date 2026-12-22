@@ -94,6 +94,65 @@ typedef struct
     uint8_t  payload_len;
 } NVMA_LoraConfig_t;
 
+#if HW_HAS_GFSK
+/* Modem of one direction, stored separately for TX and RX. */
+#define NVMA_MODEM_LORA                         0
+#define NVMA_MODEM_GFSK                         1
+
+/* GFSK shaping, CRC and address filtering as stored and shown by AT+FSK_*_SET */
+#define NVMA_GFSK_SHAPING_OFF                   0
+#define NVMA_GFSK_SHAPING_BT03                  1
+#define NVMA_GFSK_SHAPING_BT05                  2
+#define NVMA_GFSK_SHAPING_BT07                  3
+#define NVMA_GFSK_SHAPING_BT1                   4
+
+#define NVMA_GFSK_ADDRESS_OFF                   0
+#define NVMA_GFSK_ADDRESS_NODE                  1
+#define NVMA_GFSK_ADDRESS_NODE_BROADCAST        2
+
+#define NVMA_GFSK_SYNC_WORD_MAX_BYTES           8
+
+#define NVMA_DEFAULT_MODEM                      NVMA_MODEM_LORA
+#define NVMA_DEFAULT_GFSK_BITRATE               50000   // b/s
+#define NVMA_DEFAULT_GFSK_FDEV                  25000   // Hz
+#define NVMA_DEFAULT_GFSK_RX_BW                 117300  // Hz, an SX126x RX bandwidth
+#define NVMA_DEFAULT_GFSK_PREAMBLE              32      // bits
+#define NVMA_DEFAULT_GFSK_SHAPING               NVMA_GFSK_SHAPING_BT05
+#define NVMA_DEFAULT_GFSK_CRC                   2       // bytes
+#define NVMA_DEFAULT_GFSK_CRC_INV               1
+#define NVMA_DEFAULT_GFSK_CRC_POLY              0x1021  // CRC-CCITT
+#define NVMA_DEFAULT_GFSK_CRC_SEED              0x1D0F
+#define NVMA_DEFAULT_GFSK_WHITENING             1
+#define NVMA_DEFAULT_GFSK_WHITENING_SEED        0x01FF
+#define NVMA_DEFAULT_GFSK_VARIABLE_LEN          1
+
+/* GFSK settings of one direction, stored together by AT+FSK_TX_SET / AT+FSK_RX_SET.
+ * power is used only for TX; rx_bw, payload_len and the address fields only for RX. */
+typedef struct
+{
+    uint32_t freq;
+    uint32_t bitrate;           // b/s
+    uint32_t fdev;              // Hz
+    uint32_t rx_bw;             // Hz, one of the SX126x RX bandwidths
+    uint16_t preamble;          // bits
+    uint16_t crc_poly;
+    uint16_t crc_seed;
+    uint16_t whitening_seed;    // 9 bits
+    uint8_t  sync_word[NVMA_GFSK_SYNC_WORD_MAX_BYTES];
+    uint8_t  sync_word_bits;    // 0-64, taken from the start of sync_word
+    uint8_t  power;
+    uint8_t  shaping;           // NVMA_GFSK_SHAPING_*
+    uint8_t  crc;               // CRC length in bytes: 0, 1 or 2
+    uint8_t  crc_inv;
+    uint8_t  whitening;
+    uint8_t  variable_len;      // 1 = length byte sent over the air
+    uint8_t  payload_len;       // RX packet length when variable_len is 0
+    uint8_t  address_mode;      // NVMA_GFSK_ADDRESS_*
+    uint8_t  node_addr;
+    uint8_t  broadcast_addr;
+} NVMA_GfskConfig_t;
+#endif
+
 
 void NVMA_Init(void);
 bool NVMA_InitDefaults(void);
@@ -105,6 +164,13 @@ bool NVMA_IsReadOnly(void);
 
 void NVMA_Get_LR_Config(bool tx, NVMA_LoraConfig_t *cfg);
 void NVMA_Set_LR_Config(bool tx, const NVMA_LoraConfig_t *cfg);
+
+#if HW_HAS_GFSK
+void NVMA_Get_FSK_Config(bool tx, NVMA_GfskConfig_t *cfg);
+void NVMA_Set_FSK_Config(bool tx, const NVMA_GfskConfig_t *cfg);
+uint8_t NVMA_Get_Modem(bool tx);
+void NVMA_Set_Modem(bool tx, uint8_t modem);
+#endif
 
 void NVMA_Set_LR_Freq_TX(uint32_t freq);
 void NVMA_Get_LR_Freq_TX(uint32_t *freq);

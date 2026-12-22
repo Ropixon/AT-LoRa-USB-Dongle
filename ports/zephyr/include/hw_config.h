@@ -21,6 +21,8 @@
 #define HW_HAS_AUX_PINS 0
 /* Board rev 2 has no green heartbeat LED (only red and blue are fitted). */
 #define HW_HAS_GREEN_LED 0
+/* The SX1262 also runs GFSK: separate TX/RX modem selection and settings. */
+#define HW_HAS_GFSK 1
 
 #define HW_LED_AT_RX_ON() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_SET)
 #define HW_LED_AT_RX_OFF() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_RESET)

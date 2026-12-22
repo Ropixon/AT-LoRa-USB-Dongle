@@ -71,6 +71,11 @@ static bool _GSC_Queue_TX(uint32_t cmd, uint8_t *data, uint8_t size, uint32_t ma
                           TickType_t queueTimeout);
 static bool _GSC_Handle_MultiSet(bool tx, char *params, bool *rxChanged);
 static void _GSC_Print_MultiSet(bool tx);
+#if HW_HAS_GFSK
+static bool _GSC_Handle_FskSet(bool tx, char *params, bool *rxChanged);
+static void _GSC_Print_FskSet(bool tx);
+static bool _GSC_TxModemIsLora(void);
+#endif
 static bool _GSC_Handle_TX_LBT(uint8_t *data);
 static bool GetCommandLimits(eATCommands cmd, int32_t *minValue, int32_t *maxValue, size_t *maxLength);
 static uint8_t HexStringToByteArray(const char *hexStr, uint8_t *byteArray, size_t byteArraySize);
@@ -558,6 +563,400 @@ static bool _GSC_Handle_MultiSet(bool tx, char *params, bool *rxChanged)
     }
     return true;
 }
+
+
+#if HW_HAS_GFSK
+/* ------------------------------------------------------------------------- */
+/* GFSK: AT+FSK_TX_SET / AT+FSK_RX_SET                                        */
+/* ------------------------------------------------------------------------- */
+
+typedef enum
+{
+    FSKSET_U32,
+    FSKSET_U16,
+    FSKSET_U8,
+    FSKSET_HEX8,
+    FSKSET_HEX16,
+    FSKSET_RXBW,        // one of GfskRxBandwidths
+    FSKSET_SHAPING,     // GfskShapingNames
+    FSKSET_ADDRESS,     // GfskAddressNames
+    FSKSET_SYNCWORD,    // hex, 1-8 bytes, or NONE
+} fskset_type_t;
+
+typedef struct
+{
+    const char      *key;
+    bool            tx;         // exists for TX
+    bool            rx;         // exists for RX
+    size_t          offset;     // field in NVMA_GfskConfig_t
+    fskset_type_t   type;
+    uint32_t        minValue;
+    uint32_t        maxValue;
+} fskset_param_t;
+
+/* Order of the query output. Bounds: bit rate per SX1261/2 datasheet; the
+ * deviation limit leaves room for narrow settings such as 600 b/s, 400 Hz. */
+static const fskset_param_t FskSetParams[] = {
+    {"FREQ",          true,  true,  offsetof(NVMA_GfskConfig_t, freq),           FSKSET_U32,      150000000, 960000000},
+    {"POWER",         true,  false, offsetof(NVMA_GfskConfig_t, power),          FSKSET_U8,       0, 22},
+    {"BITRATE",       true,  true,  offsetof(NVMA_GfskConfig_t, bitrate),        FSKSET_U32,      600, 300000},
+    {"FDEV",          true,  true,  offsetof(NVMA_GfskConfig_t, fdev),           FSKSET_U32,      100, 200000},
+    {"RXBW",          false, true,  offsetof(NVMA_GfskConfig_t, rx_bw),          FSKSET_RXBW,     0, 0},
+    {"SHAPING",       true,  true,  offsetof(NVMA_GfskConfig_t, shaping),        FSKSET_SHAPING,  0, 0},
+    {"PREAMBLE",      true,  true,  offsetof(NVMA_GfskConfig_t, preamble),       FSKSET_U16,      1, 65535},
+    {"SYNCWORD",      true,  true,  offsetof(NVMA_GfskConfig_t, sync_word),      FSKSET_SYNCWORD, 0, 0},
+    {"SYNCWORDLEN",   true,  true,  offsetof(NVMA_GfskConfig_t, sync_word_bits), FSKSET_U8,       0, 64},
+    {"CRC",           true,  true,  offsetof(NVMA_GfskConfig_t, crc),            FSKSET_U8,       0, 2},
+    {"CRCINV",        true,  true,  offsetof(NVMA_GfskConfig_t, crc_inv),        FSKSET_U8,       0, 1},
+    {"CRCPOLY",       true,  true,  offsetof(NVMA_GfskConfig_t, crc_poly),       FSKSET_HEX16,    0, 0xFFFF},
+    {"CRCSEED",       true,  true,  offsetof(NVMA_GfskConfig_t, crc_seed),       FSKSET_HEX16,    0, 0xFFFF},
+    {"WHITENING",     true,  true,  offsetof(NVMA_GfskConfig_t, whitening),      FSKSET_U8,       0, 1},
+    {"WHITENINGSEED", true,  true,  offsetof(NVMA_GfskConfig_t, whitening_seed), FSKSET_HEX16,    0, 0x1FF},
+    {"VARIABLE",      true,  true,  offsetof(NVMA_GfskConfig_t, variable_len),   FSKSET_U8,       0, 1},
+    {"PAYLOADLEN",    false, true,  offsetof(NVMA_GfskConfig_t, payload_len),    FSKSET_U8,       1, 255},
+    {"ADDRESS",       false, true,  offsetof(NVMA_GfskConfig_t, address_mode),   FSKSET_ADDRESS,  0, 0},
+    {"NODEADDR",      false, true,  offsetof(NVMA_GfskConfig_t, node_addr),      FSKSET_HEX8,     0, 0xFF},
+    {"BROADCASTADDR", false, true,  offsetof(NVMA_GfskConfig_t, broadcast_addr), FSKSET_HEX8,     0, 0xFF},
+};
+
+/* SX126x GFSK RX bandwidths (double side band) in Hz */
+static const uint32_t GfskRxBandwidths[] = {
+    4800, 5800, 7300, 9700, 11700, 14600, 19500, 23400, 29300, 39000, 46900,
+    58600, 78200, 93800, 117300, 156200, 187200, 234300, 312000, 373600, 467000
+};
+
+/* Index = NVMA_GFSK_SHAPING_* / NVMA_GFSK_ADDRESS_* */
+static const char *const GfskShapingNames[] = {"OFF", "BT0.3", "BT0.5", "BT0.7", "BT1"};
+static const char *const GfskAddressNames[] = {"OFF", "NODE", "NODE_BROADCAST"};
+
+static bool _GSC_TxModemIsLora(void)
+{
+    return NVMA_Get_Modem(true) == NVMA_MODEM_LORA;
+}
+
+/**
+ * @brief Hexadecimal number of 1 to maxDigits digits, without prefix.
+ */
+static bool _GSC_ParseHex(const char *text, uint32_t *value, size_t maxDigits)
+{
+    size_t length = strlen(text);
+    if (length == 0 || length > maxDigits)
+    {
+        return false;
+    }
+    for (size_t i = 0; i < length; i++)
+    {
+        if (!isxdigit((unsigned char)text[i]))
+        {
+            return false;
+        }
+    }
+    *value = (uint32_t)strtoul(text, NULL, 16);
+    return true;
+}
+
+static bool _GSC_ParseName(const char *text, const char *const *names, size_t count, uint8_t *value)
+{
+    for (size_t i = 0; i < count; i++)
+    {
+        if (strcasecmp(text, names[i]) == 0)
+        {
+            *value = (uint8_t)i;
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * @brief Query of AT+FSK_TX_SET? / AT+FSK_RX_SET?: one KEY:value line per parameter.
+ */
+static void _GSC_Print_FskSet(bool tx)
+{
+    NVMA_GfskConfig_t cfg;
+    char line[48];
+
+    NVMA_Get_FSK_Config(tx, &cfg);
+    for (size_t i = 0; i < sizeof(FskSetParams) / sizeof(FskSetParams[0]); i++)
+    {
+        const fskset_param_t *param = &FskSetParams[i];
+        const uint8_t *field = (const uint8_t *)&cfg + param->offset;
+        uint32_t u32 = 0;
+        uint16_t u16 = 0;
+
+        if (!(tx ? param->tx : param->rx))
+        {
+            continue;
+        }
+
+        switch (param->type)
+        {
+            case FSKSET_U32:
+            case FSKSET_RXBW:
+                memcpy(&u32, field, sizeof(u32));
+                snprintf(line, sizeof(line), "%s:%lu\r\n", param->key, (unsigned long)u32);
+                break;
+            case FSKSET_U16:
+                memcpy(&u16, field, sizeof(u16));
+                snprintf(line, sizeof(line), "%s:%u\r\n", param->key, (unsigned int)u16);
+                break;
+            case FSKSET_HEX16:
+                memcpy(&u16, field, sizeof(u16));
+                snprintf(line, sizeof(line), "%s:%04X\r\n", param->key, (unsigned int)u16);
+                break;
+            case FSKSET_HEX8:
+                snprintf(line, sizeof(line), "%s:%02X\r\n", param->key, *field);
+                break;
+            case FSKSET_SHAPING:
+                snprintf(line, sizeof(line), "%s:%s\r\n", param->key,
+                         (*field < sizeof(GfskShapingNames) / sizeof(GfskShapingNames[0])) ? GfskShapingNames[*field] : "?");
+                break;
+            case FSKSET_ADDRESS:
+                snprintf(line, sizeof(line), "%s:%s\r\n", param->key,
+                         (*field < sizeof(GfskAddressNames) / sizeof(GfskAddressNames[0])) ? GfskAddressNames[*field] : "?");
+                break;
+            case FSKSET_SYNCWORD:
+            {
+                // Only the bytes the sync word length uses
+                size_t bytes = (cfg.sync_word_bits + 7u) / 8u;
+                char hex[2 * NVMA_GFSK_SYNC_WORD_MAX_BYTES + 1];
+                if (bytes == 0)
+                {
+                    snprintf(line, sizeof(line), "%s:NONE\r\n", param->key);
+                }
+                else
+                {
+                    ByteArrayToHexString(cfg.sync_word, bytes, hex, sizeof(hex));
+                    snprintf(line, sizeof(line), "%s:%s\r\n", param->key, hex);
+                }
+                break;
+            }
+            default:
+                snprintf(line, sizeof(line), "%s:%u\r\n", param->key, *field);
+                break;
+        }
+        AT_SendStringResponse(line);
+    }
+}
+
+/**
+ * @brief Parse one KEY:value pair into the working GFSK configuration.
+ *
+ * @param syncBytes set to the byte count of a given SyncWord (0 = NONE)
+ * @param syncGiven / syncLenGiven set when SyncWord / SyncWordLen were given
+ * @return true when the value is valid, otherwise an ERROR line was sent
+ */
+static bool _GSC_Parse_FskSetParam(bool tx, const char *key, const char *value, NVMA_GfskConfig_t *cfg,
+                                   uint8_t *syncBytes, bool *syncGiven, bool *syncLenGiven)
+{
+    char msg[64];
+    const fskset_param_t *param = NULL;
+
+    for (size_t i = 0; i < sizeof(FskSetParams) / sizeof(FskSetParams[0]); i++)
+    {
+        if (strcasecmp(key, FskSetParams[i].key) == 0)
+        {
+            param = &FskSetParams[i];
+            break;
+        }
+    }
+
+    if (param == NULL || !(tx ? param->tx : param->rx))
+    {
+        snprintf(msg, sizeof(msg), "ERROR: Unknown parameter %s\r\n", key);
+        AT_SendStringResponse(msg);
+        return false;
+    }
+
+    uint8_t *field = (uint8_t *)cfg + param->offset;
+    uint32_t number = 0;
+    bool valid = false;
+    bool inRange = true;
+
+    switch (param->type)
+    {
+        case FSKSET_U32:
+        case FSKSET_U16:
+        case FSKSET_U8:
+            valid = (AT_ParseUint32((const uint8_t *)value, &number, 10) != 0);
+            inRange = (number >= param->minValue && number <= param->maxValue);
+            break;
+        case FSKSET_HEX8:
+            valid = _GSC_ParseHex(value, &number, 2);
+            inRange = (number <= param->maxValue);
+            break;
+        case FSKSET_HEX16:
+            valid = _GSC_ParseHex(value, &number, 4);
+            inRange = (number <= param->maxValue);
+            break;
+        case FSKSET_RXBW:
+            valid = (AT_ParseUint32((const uint8_t *)value, &number, 10) != 0);
+            inRange = false;
+            for (size_t i = 0; i < sizeof(GfskRxBandwidths) / sizeof(GfskRxBandwidths[0]); i++)
+            {
+                if (number == GfskRxBandwidths[i])
+                {
+                    inRange = true;
+                    break;
+                }
+            }
+            break;
+        case FSKSET_SHAPING:
+        {
+            uint8_t index;
+            valid = _GSC_ParseName(value, GfskShapingNames,
+                                   sizeof(GfskShapingNames) / sizeof(GfskShapingNames[0]), &index);
+            number = index;
+            break;
+        }
+        case FSKSET_ADDRESS:
+        {
+            uint8_t index;
+            valid = _GSC_ParseName(value, GfskAddressNames,
+                                   sizeof(GfskAddressNames) / sizeof(GfskAddressNames[0]), &index);
+            number = index;
+            break;
+        }
+        case FSKSET_SYNCWORD:
+        {
+            uint8_t bytes[NVMA_GFSK_SYNC_WORD_MAX_BYTES] = {0};
+            uint8_t count = 0;
+            if (strcasecmp(value, "NONE") == 0)
+            {
+                valid = true;
+            }
+            else
+            {
+                count = HexStringToByteArray(value, bytes, sizeof(bytes));
+                valid = (count != 0);
+            }
+            if (valid)
+            {
+                memcpy(cfg->sync_word, bytes, sizeof(bytes));
+                *syncBytes = count;
+                *syncGiven = true;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+
+    if (!valid)
+    {
+        snprintf(msg, sizeof(msg), "ERROR: Invalid %s value\r\n", param->key);
+        AT_SendStringResponse(msg);
+        return false;
+    }
+    if (!inRange)
+    {
+        snprintf(msg, sizeof(msg), "ERROR: %s value out of limit\r\n", param->key);
+        AT_SendStringResponse(msg);
+        return false;
+    }
+
+    switch (param->type)
+    {
+        case FSKSET_U32:
+        case FSKSET_RXBW:
+        {
+            uint32_t v = number;
+            memcpy(field, &v, sizeof(v));
+            break;
+        }
+        case FSKSET_U16:
+        case FSKSET_HEX16:
+        {
+            uint16_t v = (uint16_t)number;
+            memcpy(field, &v, sizeof(v));
+            break;
+        }
+        case FSKSET_SYNCWORD:
+            break;      // stored above
+        default:
+            *field = (uint8_t)number;
+            break;
+    }
+
+    if (param->offset == offsetof(NVMA_GfskConfig_t, sync_word_bits))
+    {
+        *syncLenGiven = true;
+    }
+    return true;
+}
+
+/**
+ * @brief AT+FSK_TX_SET / AT+FSK_RX_SET=KEY:value,... - any subset of parameters.
+ *        All values are checked first; on any error nothing changes. A valid
+ *        command is stored with one write and needs one RX reconfiguration.
+ *        SyncWord without SyncWordLen sets the length to all its bytes.
+ *
+ * @param rxChanged set to true when the RX configuration changed
+ * @return true on success (caller sends one OK), false after an ERROR line
+ */
+static bool _GSC_Handle_FskSet(bool tx, char *params, bool *rxChanged)
+{
+    NVMA_GfskConfig_t current;
+    NVMA_GfskConfig_t next;
+    uint8_t syncBytes = 0;
+    bool syncGiven = false;
+    bool syncLenGiven = false;
+
+    if (params[0] == '\0')
+    {
+        AT_SendStringResponse("ERROR: No parameters\r\n");
+        return false;
+    }
+
+    NVMA_Get_FSK_Config(tx, &current);
+    next = current;
+
+    // Split by hand: strtok() would silently skip empty items
+    char *token = params;
+    while (token != NULL)
+    {
+        char *separator = strchr(token, ',');
+        if (separator != NULL)
+        {
+            *separator = '\0';
+        }
+
+        char *value = strchr(token, ':');
+        if (value == NULL || value == token || value[1] == '\0')
+        {
+            AT_SendStringResponse("ERROR: Invalid parameter format, use KEY:value\r\n");
+            return false;
+        }
+        *value++ = '\0';
+
+        if (!_GSC_Parse_FskSetParam(tx, token, value, &next, &syncBytes, &syncGiven, &syncLenGiven))
+        {
+            return false;
+        }
+        token = (separator != NULL) ? separator + 1 : NULL;
+    }
+
+    if (syncGiven && !syncLenGiven)
+    {
+        next.sync_word_bits = (uint8_t)(syncBytes * 8u);
+    }
+    else if (syncGiven && next.sync_word_bits > syncBytes * 8u)
+    {
+        AT_SendStringResponse("ERROR: SYNCWORDLEN longer than SYNCWORD\r\n");
+        return false;
+    }
+
+    if (memcmp(&next, &current, sizeof(next)) != 0)
+    {
+        NVMA_Set_FSK_Config(tx, &next);
+        if (!tx)
+        {
+            *rxChanged = true;
+        }
+    }
+    return true;
+}
+#endif /* HW_HAS_GFSK */
 
 
 /**
@@ -1471,6 +1870,14 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
 
         case SYS_CMD_RF_CAD:
         {
+#if HW_HAS_GFSK
+            if (!_GSC_TxModemIsLora())
+            {
+                AT_SendStringResponse("ERROR: CAD needs the LoRa TX modem\r\n");
+                commandHandled = false;
+                break;
+            }
+#endif
             // Vysledek prijde asynchronne jako +CAD:FREE / +CAD:BUSY / +CAD:ERROR
             dataQueue_t queueData;
             queueData.cmd = CMD_RF_CAD_CHECK;
@@ -1922,6 +2329,62 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
             break;
         }
 
+#if HW_HAS_GFSK
+        case SYS_CMD_TX_MODEM:
+        case SYS_CMD_RX_MODEM:
+        {
+            bool tx = (cmd == SYS_CMD_TX_MODEM);
+            if (isQuery)
+            {
+                snprintf(response, sizeof(response), "%s\r\n",
+                         (NVMA_Get_Modem(tx) == NVMA_MODEM_GFSK) ? "GFSK" : "LORA");
+                hasResponse = true;
+                break;
+            }
+
+            uint8_t modem;
+            if (strcasecmp((char *)data, "LORA") == 0)
+            {
+                modem = NVMA_MODEM_LORA;
+            }
+            else if (strcasecmp((char *)data, "GFSK") == 0)
+            {
+                modem = NVMA_MODEM_GFSK;
+            }
+            else
+            {
+                AT_SendStringResponse("ERROR: Invalid modem, use LORA or GFSK\r\n");
+                commandHandled = false;
+                break;
+            }
+
+            if (modem != NVMA_Get_Modem(tx))
+            {
+                NVMA_Set_Modem(tx, modem);
+                if (!tx)
+                {
+                    reconfigure_rx = true;
+                }
+            }
+            break;
+        }
+
+        case SYS_CMD_FSK_TX_SET:
+        case SYS_CMD_FSK_RX_SET:
+        {
+            bool tx = (cmd == SYS_CMD_FSK_TX_SET);
+            if (isQuery)
+            {
+                _GSC_Print_FskSet(tx);      // followed by OK
+            }
+            else if (!_GSC_Handle_FskSet(tx, (char *)data, &reconfigure_rx))
+            {
+                commandHandled = false;
+            }
+            break;
+        }
+#endif
+
         default:
         {
             commandHandled = false;
@@ -1986,6 +2449,14 @@ static bool _GSC_Handle_TX_LBT(uint8_t *data)
     size_t   maxLength;
     char     *forceStr = strchr((char *)data, ',');
     char     *hexStr = (forceStr != NULL) ? strchr(forceStr + 1, ',') : NULL;
+
+#if HW_HAS_GFSK
+    if (!_GSC_TxModemIsLora())
+    {
+        AT_SendStringResponse("ERROR: LBT needs the LoRa TX modem\r\n");
+        return false;
+    }
+#endif
 
     if (hexStr == NULL || !GetCommandLimits(SYS_CMD_RF_TX_LBT, NULL, &maxValue, &maxLength))
     {

@@ -100,5 +100,7 @@
 #define HW_HAS_AUX_PINS 1
 /* Both STM32 board revisions have the green heartbeat LED. */
 #define HW_HAS_GREEN_LED 1
+/* GFSK is built only for the Zephyr target; the STM32 firmware stays LoRa-only. */
+#define HW_HAS_GFSK 0
 
 #endif /* HW_CONFIG_H */

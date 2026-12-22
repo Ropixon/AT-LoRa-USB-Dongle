@@ -223,13 +223,33 @@ nastavení a vysílání odmítne hláškou
 `AT+FACTORY_RST` zapíše nový záznam s výchozími hodnotami. Pokud nejde NVS
 vůbec připojit (poškozený oddíl nebo paměť), `AT+FACTORY_RST` selže také a
 dongle zůstane jen pro čtení; pomůže až nové nahrání s mazáním oddílu.
-Diagnostika jde na LOG UART. Existuje jen verze záznamu 1, migrace zatím není
-potřeba.
+Diagnostika jde na LOG UART.
+
+Verze záznamu 2 přidává na konec rozložení verze 1 volbu modemu pro TX a RX
+a GFSK nastavení obou směrů. Záznam verze 1 (poznaný podle délky a čísla
+verze) se při startu převede: hodnoty verze 1 zůstanou, nová pole dostanou
+výchozí hodnoty a převedený záznam se hned zapíše. Když zápis selže, záznam
+verze 1 zůstane beze změny a dongle běží jen pro čtení na výchozích
+hodnotách. Firmware bez GFSK záznam verze 2 nepřečte (jiná délka) a přejde
+do režimu jen pro čtení, dokud `AT+FACTORY_RST` nezapíše záznam jeho verze.
 
 Selhání zápisu za běhu vede k fatální chybě; původní veřejné settery vracejí
 `void`, proto port nesmí potvrdit neuložené nastavení odpovědí `OK`. Celá TX
-nebo RX konfigurace z `AT+LR_TX_SET` / `AT+LR_RX_SET` a uložený paket (délka
-i data) se zapisují jedním NVS záznamem.
+nebo RX konfigurace z `AT+LR_TX_SET` / `AT+LR_RX_SET` / `AT+FSK_TX_SET` /
+`AT+FSK_RX_SET` a uložený paket (délka i data) se zapisují jedním NVS
+záznamem.
+
+### GFSK
+
+Zephyr cíl zapíná `HW_HAS_GFSK`; STM32 ho má vypnutý a GFSK kód se pro něj
+nepřekládá. TX a RX mají vlastní modem, protože firmware před každým
+vysíláním i spuštěním příjmu nahraje do SX1262 celou konfiguraci daného
+směru. Po vysílání se tak rádio vrátí do RX modemu. Adresu uzlu a broadcastu
+zapisuje `radio_user.c` přímo do registrů `0x06CD` a `0x06CE`, protože
+dodaný ovladač pro ně funkci nemá. Detektor preambule se odvozuje z délky
+preambule. CAD a LBT jsou jen pro LoRa: AT vrstva je s GFSK TX modemem
+odmítne a rádiová vrstva ukončí čekající LBT paket `+TX:BUSY`, pokud se TX
+modem přepne během čekání. Uživatelský popis je v manuálech.
 
 Výchozí RF hodnoty vycházejí z `NVMA.h`: SF9, BW index 7 (125 kHz), CR45,
 TX výkon 22 dBm, normální IQ v obou směrech, explicitní hlavička, CRC zapnuté,
@@ -352,6 +372,8 @@ paměti odstraní také NVS konfiguraci.
 | Úpravy z revizí 21. 12. 2026 (UART, TX_DONE, obnova rádia, LBT, DC/DC, NVS) na desce | NESPUŠTĚNO |
 | Obnova nastavení po restartu a výpadku napájení | NESPUŠTĚNO |
 | USB hotplug, DTR/RTS a opětovné připojení | NESPUŠTĚNO |
+| GFSK (větev `feat/zephyr-gfsk`): build `v2-868-tcxo` a STM32 `868-xtal-v1-debug` | PASS; nRF flash 150472 B, RAM 66280 B; STM32 flash 123428 B; bez varování |
+| GFSK na desce: převod NVS z verze 1, AT příkazy, TX/RX GFSK s protistranou | NESPUŠTĚNO |
 
 Výsledky sestavení nepředstavují vykonání regresních testů. Řádky PASS na
 desce platí pro uvedený build, ne pro pozdější úpravy.

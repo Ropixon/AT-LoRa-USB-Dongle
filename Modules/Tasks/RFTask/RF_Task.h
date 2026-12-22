@@ -9,6 +9,7 @@
 #define INC_RF1_TASK_H_
 
 #include "main.h"
+#include "hw_config.h"
 #include "ralf_defs.h"
 #include "ralf.h"
 
@@ -55,6 +56,7 @@ typedef struct
 	uint8_t		size;
 	int16_t		rx_rssi;
 	int8_t		rx_snr;
+	bool		rx_has_snr;	//false: modem nehlasi SNR (GFSK), +RX bez SNR
 	uint8_t		rad;		//zatim nepotrebujem urcuje ktere radio patri k paketu
 }packet_info_t;
 
@@ -110,6 +112,13 @@ typedef struct
 	radio_hal_cfg_t		radioHal;
     ralf_params_lora_t 	loraParam_rx;
 	ralf_params_lora_t 	loraParam_tx;
+#if HW_HAS_GFSK
+	ralf_params_gfsk_t	gfskParam_rx;
+	ralf_params_gfsk_t	gfskParam_tx;
+	uint8_t				gfskSync_rx[8];		//sync word, na ktery ukazuje gfskParam_rx
+	uint8_t				gfskSync_tx[8];
+	bool				rxGfsk;				//modem bezici RX konfigurace (pro cteni stavu paketu)
+#endif
 	radio_modes_e		lastMode;
 	ralf_t				ralf;
 

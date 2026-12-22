@@ -170,7 +170,10 @@ bool AT_CustomCommandHandler(char *data,eATCommands atCmd, uint16_t size)
 }
 
 
-void AT_SendRfPacketResponse(uint8_t *packet, int16_t rssi, int8_t snr, uint16_t length)
+/**
+ * @brief +RX:<len>,<data>,RSSI:<dBm>[,SNR:<dB>] - SNR jen od modemu, ktery ho meri (LoRa)
+ */
+static void AT_SendRfPacketResponse(uint8_t *packet, int16_t rssi, int8_t snr, bool hasSnr, uint16_t length)
 {
     uint8_t response[600]={0}; 
     uint8_t rxFormat;
@@ -221,7 +224,14 @@ void AT_SendRfPacketResponse(uint8_t *packet, int16_t rssi, int8_t snr, uint16_t
     }
 
     // Přidání RSSI a SNR na konec
-    ret = snprintf((char *)&response[response_size], sizeof(response) - response_size, ",RSSI:%d,SNR:%d", rssi, snr);
+    if (hasSnr)
+    {
+        ret = snprintf((char *)&response[response_size], sizeof(response) - response_size, ",RSSI:%d,SNR:%d", rssi, snr);
+    }
+    else
+    {
+        ret = snprintf((char *)&response[response_size], sizeof(response) - response_size, ",RSSI:%d", rssi);
+    }
     if (ret < 0 || ret >= (int)(sizeof(response) - response_size))
     {
         // Chyba nebo nedostatek místa v bufferu
@@ -275,7 +285,7 @@ void main_task_on(main_ctx_t *ctx, dataQueue_t *rxd)
 		case CMD_MAIN_RF_RX_PACKET:
 			rx_pkt = rxd->ptr;
 			
-			AT_SendRfPacketResponse(rx_pkt->packet, rx_pkt->rx_rssi, rx_pkt->rx_snr, rx_pkt->size);
+			AT_SendRfPacketResponse(rx_pkt->packet, rx_pkt->rx_rssi, rx_pkt->rx_snr, rx_pkt->rx_has_snr, rx_pkt->size);
 			vPortFree(rx_pkt->packet);
 			rx_pkt->packet=NULL;
 

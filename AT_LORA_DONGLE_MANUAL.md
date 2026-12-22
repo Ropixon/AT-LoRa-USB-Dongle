@@ -41,6 +41,7 @@ Dongle má 3 LED, které plní tyto fce:
 - **TX výkon**: až 22 dBm
 - **Spreading Factor**: SF5 až SF12
 - **Bandwidths**: 7.81 kHz až 500 kHz
+- **Modulace**: LoRa; deska rev 2 (nRF54L05) i GFSK, viz [GFSK modulace](#gfsk-modulace-jen-deska-rev-2)
 
 ### 1. K čemu slouží?
 
@@ -152,6 +153,60 @@ AT+LR_RX_SET=SF:7,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:
 ```
 
 `AT+LR_TX_SET` a `AT+LR_RX_SET` přijímají libovolnou podmnožinu dvojic `KLÍČ:hodnota` (na velikosti písmen u klíčů nezáleží): `SF`, `BW`, `CR`, `Freq`, `IQInv`, `HeaderMode`, `CRC`, `Preamble`, `LDRO`, `SyncWord` (2 hex číslice), jen pro TX `Power`, jen pro RX `PayloadLen` (pro implicitní hlavičku, kde přijímač musí znát přesnou délku paketu; 0 = 255 B, vhodné pro explicitní hlavičku). Firmware nejdřív zkontroluje všechny hodnoty. Platný příkaz odpoví jediným `OK`; neplatný odpoví jediným řádkem `ERROR: ...` a nic nezmění. Deska nRF54L05 uloží celý příkaz jedním zápisem; EEPROM STM32 ukládá změněné hodnoty postupně, takže výpadek napájení během zápisu může část z nich ponechat. Firmware do verze 1.4.0 odpovídal `OK` za každý parametr a hodnoty nastavené před chybou ponechal. `AT+LR_TX_SET?` a `AT+LR_RX_SET?` vypíšou aktuální hodnoty; `AT+LR_RX_SET?` už nevypisuje vysílací výkon.
+
+### GFSK modulace (jen deska rev 2)
+
+Firmware pro nRF54L05 (deska rev 2) umí vysílat a přijímat i GFSK. Desky se STM32 zůstávají jen s LoRa. Kde je GFSK k dispozici, `AT+CAPS` obsahuje token `GFSK`.
+
+TX a RX mají každý svůj modem: `LORA` nebo `GFSK`. SX1262 přijímá vždy jen jednou modulací, dongle tedy nemůže poslouchat LoRa i GFSK současně. Nejdřív připravte nastavení, potom přepněte modem:
+
+```
+AT+FSK_TX_SET=Freq:869525000,Power:14,Bitrate:600,Fdev:400,Shaping:BT0.5,Preamble:16,SyncWord:2DD4,CRC:2
+AT+FSK_RX_SET=Freq:869525000,Bitrate:600,Fdev:400,RxBw:4800,Shaping:BT0.5,Preamble:16,SyncWord:2DD4,CRC:2
+AT+RF_TX_MODEM=GFSK
+AT+RF_RX_MODEM=GFSK
+AT+RF_TX_HEX=48656C6C6F
+```
+
+| Příkaz | Popis |
+|--------|-------|
+| `AT+RF_TX_MODEM=LORA\|GFSK`, `?` | Modem pro vysílání |
+| `AT+RF_RX_MODEM=LORA\|GFSK`, `?` | Modem pro příjem, restartuje RX |
+| `AT+FSK_TX_SET=KLÍČ:hodnota,...`, `?` | GFSK nastavení vysílání |
+| `AT+FSK_RX_SET=KLÍČ:hodnota,...`, `?` | GFSK nastavení příjmu, restartuje RX |
+
+`AT+FSK_TX_SET` a `AT+FSK_RX_SET` fungují jako `AT+LR_TX_SET`: libovolná podmnožina klíčů (velikost písmen nerozhoduje), všechny hodnoty se nejdřív zkontrolují, odpověď je jedno `OK` nebo jeden řádek `ERROR: ...` a uloží se jedním zápisem. Dotaz vypíše pro každý parametr řádek `KLÍČ:hodnota` a pak `OK`.
+
+| Klíč | TX | RX | Hodnoty | Výchozí |
+|------|----|----|---------|---------|
+| `Freq` | ✓ | ✓ | 150000000-960000000 Hz | frekvence pásma buildu |
+| `Power` | ✓ | | 0-22 dBm | 22 |
+| `Bitrate` | ✓ | ✓ | 600-300000 b/s | 50000 |
+| `Fdev` | ✓ | ✓ | 100-200000 Hz | 25000 |
+| `RxBw` | | ✓ | 4800, 5800, 7300, 9700, 11700, 14600, 19500, 23400, 29300, 39000, 46900, 58600, 78200, 93800, 117300, 156200, 187200, 234300, 312000, 373600, 467000 Hz | 117300 |
+| `Shaping` | ✓ | ✓ | `OFF`, `BT0.3`, `BT0.5`, `BT0.7`, `BT1` | `BT0.5` |
+| `Preamble` | ✓ | ✓ | 1-65535 bitů | 32 |
+| `SyncWord` | ✓ | ✓ | 1-8 bajtů v HEX, nebo `NONE` | `C194C1` |
+| `SyncWordLen` | ✓ | ✓ | 0-64 bitů | 24 |
+| `CRC` | ✓ | ✓ | 0 (vypnuto), 1 nebo 2 bajty | 2 |
+| `CRCInv` | ✓ | ✓ | 0, 1 (invertované CRC) | 1 |
+| `CRCPoly`, `CRCSeed` | ✓ | ✓ | 4 HEX číslice | `1021`, `1D0F` |
+| `Whitening` | ✓ | ✓ | 0, 1 | 1 |
+| `WhiteningSeed` | ✓ | ✓ | HEX, 0-1FF | `01FF` |
+| `Variable` | ✓ | ✓ | 1 = bajt délky se vysílá, 0 = pevná délka | 1 |
+| `PayloadLen` | | ✓ | 1-255 B, délka paketu při `Variable:0` | 255 |
+| `Address` | | ✓ | `OFF`, `NODE`, `NODE_BROADCAST` | `OFF` |
+| `NodeAddr`, `BroadcastAddr` | | ✓ | 2 HEX číslice | `00` |
+
+- **Obě strany se musí shodovat.** Bitrate, zdvih, tvarování, preambule, sync word, CRC (délka, polynom, seed, inverze), whitening i režim délky musí být na vysílači i přijímači stejné. `RxBw` volte alespoň 2 × `Fdev` + `Bitrate`; firmware to nevynucuje.
+- **Sync word:** `SyncWord` bez `SyncWordLen` nastaví délku na všechny zadané bajty. `SyncWordLen` může použít méně bitů od začátku sync wordu. `NONE` znamená bez sync wordu; přijímač se pak řídí jen preambulí, což nedoporučujeme. Detektor preambule se volí automaticky (16 bitů od preambule 24 bitů, 8 bitů od 8 bitů).
+- **Pevná délka:** při `Variable:0` vysílač pošle přesně zadaná data a přijímač musí znát jejich délku (`PayloadLen`).
+- **Filtrování adres:** vysílač adresu nepřidává, je to první bajt dat. Přijímač s `Address:NODE` přijme jen pakety, jejichž první bajt je `NodeAddr`, s `NODE_BROADCAST` také `BroadcastAddr`.
+- **Přijatá data:** `+RX:<délka>,<data>,RSSI:<rssi>` bez SNR, které GFSK neměří. Pakety s chybou CRC, délky nebo adresy se zahodí.
+- **Různé modemy:** po každém vysílání se rádio vrátí do RX modemu, dongle tak může například přijímat LoRa a vysílat GFSK.
+- **CAD a LBT** fungují jen s LoRa TX modemem; s GFSK TX modemem odpoví `AT+RF_CAD` i `AT+RF_TX_LBT` chybou. `AT+RF_GET_TOA` počítá podle TX modemu, `AT+RF_GET_TSYM` v GFSK vrací dobu jednoho bitu v µs a `AT+RF_TX_CW` použije frekvenci a výkon TX modemu.
+- **Uložení:** nastavení LoRa a GFSK i oba modemy se ukládají zvlášť; po přepnutí zpět na LoRa platí její poslední nastavení. `AT+FACTORY_RST` vrátí oba směry na LoRa. Tento firmware ukládá konfiguraci v novém formátu a starší formát při startu převede, všechna LoRa nastavení zůstanou. Starší firmware nový formát nepřečte: po jeho nahrání běží dongle na výchozích hodnotách jen pro čtení, dokud nepošlete `AT+FACTORY_RST`.
+- **Nápověda:** `AT` ukáže stav modemů a krátký přehled, `AT+HELP=GFSK` vypíše jen GFSK příkazy. Časování GFSK paketu ukáže [kalkulačka Semtech SX126x](https://www.semtech.com/design-support/lora-calculator); kontrolujte jednotky, některé verze označují sekundy jako ms.
 
 ### RF vysílání a příjem
 

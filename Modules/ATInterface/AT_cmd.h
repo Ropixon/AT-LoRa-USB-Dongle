@@ -82,6 +82,12 @@ typedef enum
     SYS_CMD_UART_BAUD       = 48,
     SYS_CMD_RX_FORMAT       = 49,
 
+    // GFSK (HW_HAS_GFSK) - 50, 51 are the LoRa sync words above
+    SYS_CMD_TX_MODEM        = 52,
+    SYS_CMD_RX_MODEM        = 53,
+    SYS_CMD_FSK_TX_SET      = 54,
+    SYS_CMD_FSK_RX_SET      = 55,
+
 } eATCommands;
 
 

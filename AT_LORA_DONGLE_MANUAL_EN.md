@@ -106,6 +106,60 @@ AT+LR_RX_SET=SF:7,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:
 
 **Simple rule:** High BW + low SF = faster data rate but shorter range. Low BW + high SF = longer range but slower. Use `AT+RF_GET_TOA=<packet_size>` to check Time on Air.
 
+### GFSK Modulation (board rev 2 only)
+
+The nRF54L05 firmware (board rev 2) also transmits and receives GFSK. The STM32 boards stay LoRa-only. `AT+CAPS` lists the `GFSK` token where GFSK is available.
+
+TX and RX each have their own modem: `LORA` or `GFSK`. The SX1262 receives in one modulation at a time, so the dongle cannot listen to LoRa and GFSK together. Prepare the settings first, then switch the modem:
+
+```
+AT+FSK_TX_SET=Freq:869525000,Power:14,Bitrate:600,Fdev:400,Shaping:BT0.5,Preamble:16,SyncWord:2DD4,CRC:2
+AT+FSK_RX_SET=Freq:869525000,Bitrate:600,Fdev:400,RxBw:4800,Shaping:BT0.5,Preamble:16,SyncWord:2DD4,CRC:2
+AT+RF_TX_MODEM=GFSK
+AT+RF_RX_MODEM=GFSK
+AT+RF_TX_HEX=48656C6C6F
+```
+
+| Command | Description |
+|---------|-------------|
+| `AT+RF_TX_MODEM=LORA\|GFSK`, `?` | Modem for transmission |
+| `AT+RF_RX_MODEM=LORA\|GFSK`, `?` | Modem for reception; restarts RX |
+| `AT+FSK_TX_SET=KEY:value,...`, `?` | GFSK TX settings |
+| `AT+FSK_RX_SET=KEY:value,...`, `?` | GFSK RX settings; restarts RX |
+
+`AT+FSK_TX_SET` and `AT+FSK_RX_SET` work like `AT+LR_TX_SET`: any subset of keys (case-insensitive), all values checked first, one `OK` or one `ERROR: ...` line, one write. The query lists one `KEY:value` line per parameter, then `OK`.
+
+| Key | TX | RX | Values | Default |
+|-----|----|----|--------|---------|
+| `Freq` | ✓ | ✓ | 150000000-960000000 Hz | band frequency of the build |
+| `Power` | ✓ | | 0-22 dBm | 22 |
+| `Bitrate` | ✓ | ✓ | 600-300000 b/s | 50000 |
+| `Fdev` | ✓ | ✓ | 100-200000 Hz | 25000 |
+| `RxBw` | | ✓ | 4800, 5800, 7300, 9700, 11700, 14600, 19500, 23400, 29300, 39000, 46900, 58600, 78200, 93800, 117300, 156200, 187200, 234300, 312000, 373600, 467000 Hz | 117300 |
+| `Shaping` | ✓ | ✓ | `OFF`, `BT0.3`, `BT0.5`, `BT0.7`, `BT1` | `BT0.5` |
+| `Preamble` | ✓ | ✓ | 1-65535 bits | 32 |
+| `SyncWord` | ✓ | ✓ | 1-8 bytes in HEX, or `NONE` | `C194C1` |
+| `SyncWordLen` | ✓ | ✓ | 0-64 bits | 24 |
+| `CRC` | ✓ | ✓ | 0 (off), 1 or 2 bytes | 2 |
+| `CRCInv` | ✓ | ✓ | 0, 1 (inverted CRC) | 1 |
+| `CRCPoly`, `CRCSeed` | ✓ | ✓ | 4 HEX digits | `1021`, `1D0F` |
+| `Whitening` | ✓ | ✓ | 0, 1 | 1 |
+| `WhiteningSeed` | ✓ | ✓ | HEX, 0-1FF | `01FF` |
+| `Variable` | ✓ | ✓ | 1 = length byte sent over the air, 0 = fixed length | 1 |
+| `PayloadLen` | | ✓ | 1-255 B, packet length with `Variable:0` | 255 |
+| `Address` | | ✓ | `OFF`, `NODE`, `NODE_BROADCAST` | `OFF` |
+| `NodeAddr`, `BroadcastAddr` | | ✓ | 2 HEX digits | `00` |
+
+- **Both sides must match.** Bit rate, deviation, shaping, preamble, sync word, CRC (length, polynomial, seed, inversion), whitening and the length mode must be the same on the transmitter and the receiver. Choose `RxBw` of at least 2 × `Fdev` + `Bitrate`; the firmware does not enforce it.
+- **Sync word:** `SyncWord` without `SyncWordLen` sets the length to all given bytes. `SyncWordLen` may use fewer bits from the start of the sync word. `NONE` means no sync word; the receiver then relies on the preamble only, which is not recommended. The preamble detector is chosen automatically (16 bits from a 24-bit preamble, 8 bits from an 8-bit one).
+- **Fixed length:** with `Variable:0` the transmitter sends exactly the given data and the receiver must know their length (`PayloadLen`).
+- **Address filtering:** the transmitter does not add an address; it is the first byte of the data. The receiver with `Address:NODE` accepts only packets whose first byte is `NodeAddr`, with `NODE_BROADCAST` also `BroadcastAddr`.
+- **Received data:** `+RX:<length>,<data>,RSSI:<rssi>` without SNR, which GFSK does not measure. Packets with a CRC, length or address error are dropped.
+- **Mixed modems:** after each transmission the radio returns to the RX modem, so the dongle can, for example, receive LoRa and transmit GFSK.
+- **CAD and LBT** work only with the LoRa TX modem; `AT+RF_CAD` and `AT+RF_TX_LBT` answer `ERROR` with the GFSK TX modem. `AT+RF_GET_TOA` uses the TX modem, `AT+RF_GET_TSYM` gives the bit time in µs with GFSK, and `AT+RF_TX_CW` uses the frequency and power of the TX modem.
+- **Storage:** LoRa and GFSK settings and both modems are stored separately; switching back to LoRa restores its last settings. `AT+FACTORY_RST` selects LoRa for both directions. This firmware stores the configuration in a new format and converts an older one at start-up, keeping all LoRa settings. Older firmware cannot read the new format: after flashing it, the dongle runs on defaults, read-only, until `AT+FACTORY_RST`.
+- **Help:** `AT` shows the modem state and a short overview, `AT+HELP=GFSK` lists only the GFSK commands. The [Semtech SX126x calculator](https://www.semtech.com/design-support/lora-calculator) shows GFSK packet timing; check its units, some versions label seconds as ms.
+
 ### RF Transmission and Reception
 
 | Command | Description | Example |

@@ -26,6 +26,9 @@
 
 extern SPI_HandleTypeDef hspi1;
 
+bool ru_load_radio_config_tx(ralf_params_lora_t *loraParam);
+bool ru_load_radio_config_rx(ralf_params_lora_t *loraParam);
+
 
 // Mapování hodnot 0-9 na šířky pásma v ral_lora_bw_t
 static const ral_lora_bw_t BW_MAP[] = {
@@ -81,6 +84,171 @@ ral_lora_cr_t get_lora_cr_from_user_value(uint8_t user_value)
  * @brief Operace s SX1262 selhala. RF task po zpracovani zpravy radio obnovi
  *        a nahlasi +RADIO:ERROR.
  */
+#if HW_HAS_GFSK
+// Registry adres GFSK (SX1261/2 datasheet, tabulka 12-1); ovladac pro ne funkci nema
+#define SX126X_REG_GFSK_NODE_ADDRESS		0x06CD
+#define SX126X_REG_GFSK_BROADCAST_ADDRESS	0x06CE
+// Sirka pasma pro TX se nepouziva, ovladac ale vyzaduje platnou hodnotu
+#define RU_GFSK_TX_BW_HZ					467000
+
+static const ral_gfsk_pulse_shape_t GFSK_SHAPE_MAP[] = {
+	RAL_GFSK_PULSE_SHAPE_OFF,		// NVMA_GFSK_SHAPING_OFF
+	RAL_GFSK_PULSE_SHAPE_BT_03,		// NVMA_GFSK_SHAPING_BT03
+	RAL_GFSK_PULSE_SHAPE_BT_05,		// NVMA_GFSK_SHAPING_BT05
+	RAL_GFSK_PULSE_SHAPE_BT_07,		// NVMA_GFSK_SHAPING_BT07
+	RAL_GFSK_PULSE_SHAPE_BT_1		// NVMA_GFSK_SHAPING_BT1
+};
+
+static const ral_gfsk_address_filtering_t GFSK_ADDRESS_MAP[] = {
+	RAL_GFSK_ADDRESS_FILTERING_DISABLE,						// NVMA_GFSK_ADDRESS_OFF
+	RAL_GFSK_ADDRESS_FILTERING_NODE_ADDRESS,				// NVMA_GFSK_ADDRESS_NODE
+	RAL_GFSK_ADDRESS_FILTERING_NODE_AND_BROADCAST_ADDRESSES	// NVMA_GFSK_ADDRESS_NODE_BROADCAST
+};
+
+/**
+ * @brief Detektor preambule musi byt kratsi nez preambule, jinak paket nezachyti.
+ */
+static ral_gfsk_preamble_detector_t _ru_gfsk_preamble_detector(uint16_t preamble_bits)
+{
+	if (preamble_bits >= 24)
+	{
+		return RAL_GFSK_PREAMBLE_DETECTOR_MIN_16BITS;
+	}
+	if (preamble_bits >= 8)
+	{
+		return RAL_GFSK_PREAMBLE_DETECTOR_MIN_8BITS;
+	}
+	return RAL_GFSK_PREAMBLE_DETECTOR_OFF;
+}
+
+static ral_gfsk_crc_type_t _ru_gfsk_crc_type(const NVMA_GfskConfig_t *cfg)
+{
+	if (cfg->crc == 1)
+	{
+		return cfg->crc_inv ? RAL_GFSK_CRC_1_BYTE_INV : RAL_GFSK_CRC_1_BYTE;
+	}
+	if (cfg->crc == 2)
+	{
+		return cfg->crc_inv ? RAL_GFSK_CRC_2_BYTES_INV : RAL_GFSK_CRC_2_BYTES;
+	}
+	return RAL_GFSK_CRC_OFF;
+}
+
+/**
+ * @brief Nacte GFSK nastaveni jednoho smeru z NVM do parametru RALF.
+ *
+ * @param tx    true = TX, false = RX
+ * @param size  TX: delka paketu; RX: nepouziva se (pevna delka z NVM, jinak maximum)
+ * @param p     parametry pro ralf_setup_gfsk
+ * @param sync  pole 8 B pro sync word, p->sync_word na nej ukazuje
+ * @param cfg   nactene nastaveni (RX potrebuje adresy)
+ */
+static void _ru_load_gfsk_config(bool tx, uint8_t size, ralf_params_gfsk_t *p, uint8_t *sync,
+                                 NVMA_GfskConfig_t *cfg)
+{
+	NVMA_Get_FSK_Config(tx, cfg);
+	memset(p, 0, sizeof(*p));
+	memcpy(sync, cfg->sync_word, NVMA_GFSK_SYNC_WORD_MAX_BYTES);
+
+	p->rf_freq_in_hz = cfg->freq;
+	p->output_pwr_in_dbm = tx ? (int8_t)cfg->power : 0;
+
+	p->mod_params.br_in_bps = cfg->bitrate;
+	p->mod_params.fdev_in_hz = cfg->fdev;
+	p->mod_params.bw_dsb_in_hz = tx ? RU_GFSK_TX_BW_HZ : cfg->rx_bw;
+	p->mod_params.pulse_shape = (cfg->shaping < sizeof(GFSK_SHAPE_MAP) / sizeof(GFSK_SHAPE_MAP[0]))
+	                            ? GFSK_SHAPE_MAP[cfg->shaping] : RAL_GFSK_PULSE_SHAPE_OFF;
+
+	p->pkt_params.preamble_len_in_bits = cfg->preamble;
+	p->pkt_params.preamble_detector = _ru_gfsk_preamble_detector(cfg->preamble);
+	p->pkt_params.sync_word_len_in_bits = cfg->sync_word_bits;
+	// Adresu vysilac nevklada, je to prvni bajt dat od hosta
+	p->pkt_params.address_filtering = (!tx && cfg->address_mode < sizeof(GFSK_ADDRESS_MAP) / sizeof(GFSK_ADDRESS_MAP[0]))
+	                                  ? GFSK_ADDRESS_MAP[cfg->address_mode] : RAL_GFSK_ADDRESS_FILTERING_DISABLE;
+	p->pkt_params.header_type = cfg->variable_len ? RAL_GFSK_PKT_VAR_LEN : RAL_GFSK_PKT_FIX_LEN;
+	if (tx)
+	{
+		p->pkt_params.pld_len_in_bytes = size;
+	}
+	else
+	{
+		p->pkt_params.pld_len_in_bytes = cfg->variable_len ? MAX_SIZE_RADIO_BUFFER : cfg->payload_len;
+	}
+	p->pkt_params.crc_type = _ru_gfsk_crc_type(cfg);
+	p->pkt_params.dc_free = cfg->whitening ? RAL_GFSK_DC_FREE_WHITENING : RAL_GFSK_DC_FREE_OFF;
+
+	p->sync_word = sync;
+	p->crc_seed = cfg->crc_seed;
+	p->crc_polynomial = cfg->crc_poly;
+	p->whitening_seed = cfg->whitening_seed;
+	p->dc_free_is_on = (cfg->whitening != 0);
+}
+
+/**
+ * @brief Nastavi adresu uzlu a broadcastu pro filtrovani prijmu.
+ */
+static ral_status_t _ru_gfsk_set_addresses(radio_context_t *ctx, const NVMA_GfskConfig_t *cfg)
+{
+	const void *context = ctx->rfConfig.ralf.ral.context;
+	ral_status_t ret = RAL_STATUS_OK;
+
+	if (cfg->address_mode == NVMA_GFSK_ADDRESS_OFF)
+	{
+		return RAL_STATUS_OK;
+	}
+	ret += (ral_status_t)sx126x_write_register(context, SX126X_REG_GFSK_NODE_ADDRESS, &cfg->node_addr, 1);
+	ret += (ral_status_t)sx126x_write_register(context, SX126X_REG_GFSK_BROADCAST_ADDRESS, &cfg->broadcast_addr, 1);
+	return ret;
+}
+#endif
+
+/**
+ * @brief Nastavi radio na TX konfiguraci zvoleneho TX modemu.
+ *
+ * @param size   delka paketu (pro CW libovolna)
+ * @param toa_ms doba vysilani paketu teto delky, muze byt NULL
+ */
+static ral_status_t _ru_setup_tx(radio_context_t *ctx, uint8_t size, uint32_t *toa_ms)
+{
+	ralf_t *ralf = &ctx->rfConfig.ralf;
+
+#if HW_HAS_GFSK
+	if (NVMA_Get_Modem(true) == NVMA_MODEM_GFSK)
+	{
+		NVMA_GfskConfig_t cfg;
+		ralf_params_gfsk_t *tx = &ctx->rfConfig.gfskParam_tx;
+
+		_ru_load_gfsk_config(true, size, tx, ctx->rfConfig.gfskSync_tx, &cfg);
+		if (toa_ms != NULL)
+		{
+			*toa_ms = ral_sx126x_get_gfsk_time_on_air_in_ms(&tx->pkt_params, &tx->mod_params);
+		}
+		return ralf_setup_gfsk(ralf, tx);
+	}
+#endif
+
+	ctx->rfConfig.loraParam_tx.pkt_params.pld_len_in_bytes = size;
+	ru_load_radio_config_tx(&ctx->rfConfig.loraParam_tx);
+	if (toa_ms != NULL)
+	{
+		*toa_ms = ral_sx126x_get_lora_time_on_air_in_ms(&ctx->rfConfig.loraParam_tx.pkt_params,
+		                                                &ctx->rfConfig.loraParam_tx.mod_params);
+	}
+	return ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_tx);
+}
+
+/**
+ * @brief Je TX modem LoRa? CAD a LBT funguji jen v LoRa.
+ */
+static bool _ru_tx_is_lora(void)
+{
+#if HW_HAS_GFSK
+	return NVMA_Get_Modem(true) == NVMA_MODEM_LORA;
+#else
+	return true;
+#endif
+}
+
 static void _ru_fault(radio_context_t *ctx, const char *operation)
 {
 	(void)operation;	// jen pro log, ktery muze byt vypnuty
@@ -380,6 +548,18 @@ bool ru_load_radio_config_tx(ralf_params_lora_t *loraParam)
  */
 uint32_t ru_calculate_toa_ms(uint8_t packetSize)
 {
+#if HW_HAS_GFSK
+	if (NVMA_Get_Modem(true) == NVMA_MODEM_GFSK)
+	{
+		ralf_params_gfsk_t gfskParam;
+		uint8_t sync[NVMA_GFSK_SYNC_WORD_MAX_BYTES];
+		NVMA_GfskConfig_t cfg;
+
+		_ru_load_gfsk_config(true, packetSize, &gfskParam, sync, &cfg);
+		return ral_sx126x_get_gfsk_time_on_air_in_ms(&gfskParam.pkt_params, &gfskParam.mod_params);
+	}
+#endif
+
 	ralf_params_lora_t loraParam;
 	memset(&loraParam, 0, sizeof(loraParam));
 	
@@ -431,6 +611,16 @@ static inline sx126x_lora_bw_t ru_convert_ral_to_sx126x_bw( ral_lora_bw_t ral_bw
  */
 uint32_t ru_calculate_symbol_time_us(void)
 {
+#if HW_HAS_GFSK
+	if (NVMA_Get_Modem(true) == NVMA_MODEM_GFSK)
+	{
+		// GFSK nema symboly LoRa: doba jednoho bitu
+		NVMA_GfskConfig_t cfg;
+		NVMA_Get_FSK_Config(true, &cfg);
+		return (cfg.bitrate != 0) ? (1000000u + cfg.bitrate / 2u) / cfg.bitrate : 0;
+	}
+#endif
+
 	ralf_params_lora_t loraParam;
 	memset(&loraParam, 0, sizeof(loraParam));
 	
@@ -552,29 +742,13 @@ bool ru_radioCleanAndSleep( bool onlySleep, radio_context_t *ctx)
 bool ru_radio_send_packet(uint8_t *data, uint8_t size, radio_context_t	*ctx)
 {
 	ral_t* ral;
-	ralf_t* ralf;
 	ral_status_t ret = RAL_STATUS_OK;
+	uint32_t toa_ms = 0;
 
-	ralf = &ctx->rfConfig.ralf;	
 	ral = &ctx->rfConfig.ralf.ral;
 
 	ret += ral_set_dio_irq_params(ral, RAL_IRQ_TX_DONE );
-
-	ctx->rfConfig.loraParam_tx.pkt_params.pld_len_in_bytes = size;
-	ru_load_radio_config_tx(&ctx->rfConfig.loraParam_tx);
-
-	ret += ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_tx);
-
-	LOG_INFO("TX params: Freq: %lu Hz, SF: %d, BW: %d, CR: %d/%d, Preamble: %d symb, CRC: %s, IQ Inv: %s",
-		ctx->rfConfig.loraParam_tx.rf_freq_in_hz,
-		ctx->rfConfig.loraParam_tx.mod_params.sf,
-		ctx->rfConfig.loraParam_tx.mod_params.bw,
-		(ctx->rfConfig.loraParam_tx.mod_params.cr + 4),
-		4,
-		ctx->rfConfig.loraParam_tx.pkt_params.preamble_len_in_symb,
-		ctx->rfConfig.loraParam_tx.pkt_params.crc_is_on ? "ON" : "OFF",
-		ctx->rfConfig.loraParam_tx.pkt_params.invert_iq_is_on ? "ON" : "OFF"
-	);
+	ret += _ru_setup_tx(ctx, size, &toa_ms);
 
 	ret += ral_set_pkt_payload(ral, data, size);
 	if (ret != RAL_STATUS_OK)
@@ -595,8 +769,6 @@ bool ru_radio_send_packet(uint8_t *data, uint8_t size, radio_context_t	*ctx)
 	ctx->rfConfig.lastMode = RF_MODE_TX;
 
 	// Pojistka: bez TX_DONE by host na vysledek cekal navzdy
-	uint32_t toa_ms = ral_sx126x_get_lora_time_on_air_in_ms(&ctx->rfConfig.loraParam_tx.pkt_params,
-	                                                        &ctx->rfConfig.loraParam_tx.mod_params);
 	_ru_deadline_set(&ctx->txTimeout, toa_ms + toa_ms / 10u + RF_TX_TIMEOUT_MARGIN_MS);
 
 	return true;
@@ -647,21 +819,22 @@ bool ru_radio_start_rx(radio_context_t	*ctx)
 		return false;
 	}
 
-	ru_load_radio_config_rx(&ctx->rfConfig.loraParam_rx);
+#if HW_HAS_GFSK
+	ctx->rfConfig.rxGfsk = (NVMA_Get_Modem(false) == NVMA_MODEM_GFSK);
+	if (ctx->rfConfig.rxGfsk)
+	{
+		NVMA_GfskConfig_t cfg;
 
-	// log all rx params
-	LOG_INFO("RX params: Freq: %lu Hz, SF: %d, BW: %d, CR: %d/%d, Preamble: %d symb, CRC: %s, IQ Inv: %s",
-		ctx->rfConfig.loraParam_rx.rf_freq_in_hz,
-		ctx->rfConfig.loraParam_rx.mod_params.sf,
-		ctx->rfConfig.loraParam_rx.mod_params.bw,
-		(ctx->rfConfig.loraParam_rx.mod_params.cr + 4),
-		4,
-		ctx->rfConfig.loraParam_rx.pkt_params.preamble_len_in_symb,
-		ctx->rfConfig.loraParam_rx.pkt_params.crc_is_on ? "ON" : "OFF",
-		ctx->rfConfig.loraParam_rx.pkt_params.invert_iq_is_on ? "ON" : "OFF"
-	);
-
-	ret += ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_rx);
+		_ru_load_gfsk_config(false, 0, &ctx->rfConfig.gfskParam_rx, ctx->rfConfig.gfskSync_rx, &cfg);
+		ret += ralf_setup_gfsk(ralf, &ctx->rfConfig.gfskParam_rx);
+		ret += _ru_gfsk_set_addresses(ctx, &cfg);
+	}
+	else
+#endif
+	{
+		ru_load_radio_config_rx(&ctx->rfConfig.loraParam_rx);
+		ret += ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_rx);
+	}
 	ret += ral_set_dio_irq_params(ral, RAL_IRQ_RX_DONE | RAL_IRQ_RX_TIMEOUT | RAL_IRQ_RX_CRC_ERROR);
 	ret += ral_cfg_rx_boosted(ral, true);
 	ret += ral_set_rx(ral, RAL_RX_TIMEOUT_CONTINUOUS_MODE);
@@ -964,9 +1137,9 @@ static void _cad_finish(radio_context_t *ctx, uint32_t result)
  */
 void ru_radio_cad_check(radio_context_t *ctx)
 {
-	if (ctx->lbt.pkt != NULL)
+	if (ctx->lbt.pkt != NULL || !_ru_tx_is_lora())
 	{
-		_cad_report(CAD_RESULT_ERROR);	// radio prave dela LBT
+		_cad_report(CAD_RESULT_ERROR);	// radio prave dela LBT, nebo TX modem neni LoRa
 		return;
 	}
 
@@ -1003,6 +1176,18 @@ static void _cad_abort(radio_context_t *ctx)
 
 static void _lbt_attempt(radio_context_t *ctx)
 {
+	// CAD umi jen LoRa: TX modem se mohl prepnout behem cekani
+	if (!_ru_tx_is_lora())
+	{
+		_lbt_release(ctx);
+		_lbt_report_busy();
+		if (!_ru_is_transmitting(ctx))
+		{
+			ru_radio_start_rx(ctx);
+		}
+		return;
+	}
+
 	// Vlastni probihajici vysilani bereme jako obsazeny kanal
 	if (_ru_is_transmitting(ctx))
 	{
@@ -1161,9 +1346,7 @@ radio_modes_e	ru_get_radio_last_status( radio_context_t	*ctx)
 void ru_radio_process_commands(RFCommands_e cmd,radio_context_t *ctx, const dataQueue_t *rxm)
 {
 	ral_t* ral;
-	ralf_t* ralf;
 	ral = &ctx->rfConfig.ralf.ral;
-	ralf = &ctx->rfConfig.ralf;
 	packet_info_t *pkt;
 
 	if (cmd != RADIO_CMD_START_CAD)
@@ -1196,9 +1379,8 @@ void ru_radio_process_commands(RFCommands_e cmd,radio_context_t *ctx, const data
 			{
 				break;
 			}
-			ru_load_radio_config_tx(&ctx->rfConfig.loraParam_tx);
-
-			ret += ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_tx);
+			// Frekvence a vykon podle zvoleneho TX modemu
+			ret += _ru_setup_tx(ctx, 1, NULL);
 
 			// Now enable TX CW mode
 			ru_radio_rfSwitch(true, ctx);
@@ -1213,7 +1395,7 @@ void ru_radio_process_commands(RFCommands_e cmd,radio_context_t *ctx, const data
 			osTimerStart(ctx->timers.rfEventLedTimer.timer,pdMS_TO_TICKS(RF_EVENT_LED_TIMEOUT_MS));
 			
 			ctx->rfConfig.lastMode = RF_MODE_TX_CW;
-			LOG_INFO("TX CW started at %lu Hz", ctx->rfConfig.loraParam_tx.rf_freq_in_hz);
+			LOG_INFO("TX CW started");
 			break;
 		}
 
@@ -1305,18 +1487,40 @@ void ru_radio_process_IRQ(radio_context_t *ctx)
 		    {
 		    	if(ral_get_pkt_payload(ral,MAX_SIZE_RADIO_BUFFER,rxPayload,&rxSize) == RAL_STATUS_OK)
 		    	{
-					ral_lora_rx_pkt_status_t pktStatus;
-					if (ral_get_lora_rx_pkt_status(ral, &pktStatus) != RAL_STATUS_OK)
+					bool hasSnr = true;
+					bool valid = true;
+#if HW_HAS_GFSK
+					if (ctx->rfConfig.rxGfsk)
 					{
-						_ru_fault(ctx, "RX packet status");
-						return;
+						ral_gfsk_rx_pkt_status_t gfskStatus;
+						if (ral_get_gfsk_rx_pkt_status(ral, &gfskStatus) != RAL_STATUS_OK)
+						{
+							_ru_fault(ctx, "RX packet status");
+							return;
+						}
+						RSSI = gfskStatus.rssi_avg_in_dbm;
+						SNR = 0;
+						hasSnr = false;		// GFSK SNR nemeri
+						// Chyba delky nebo adresy: paket neni platny, zahodime ho
+						valid = (gfskStatus.rx_status & (RAL_RX_STATUS_LENGTH_ERROR | RAL_RX_STATUS_ADDR_ERROR |
+						                                 RAL_RX_STATUS_ABORT_ERROR | RAL_RX_STATUS_CRC_ERROR)) == 0;
 					}
-					RSSI = pktStatus.rssi_pkt_in_dbm;
-					SNR = (int8_t)pktStatus.snr_pkt_in_db;
+					else
+#endif
+					{
+						ral_lora_rx_pkt_status_t pktStatus;
+						if (ral_get_lora_rx_pkt_status(ral, &pktStatus) != RAL_STATUS_OK)
+						{
+							_ru_fault(ctx, "RX packet status");
+							return;
+						}
+						RSSI = pktStatus.rssi_pkt_in_dbm;
+						SNR = (int8_t)pktStatus.snr_pkt_in_db;
+					}
 					
 					LOG_INFO("RX: %d B, RSSI: %d dBm, SNR: %d dB", rxSize, (int16_t)RSSI, (int16_t)SNR);
 
-					if(ctx->rx_to_uart == true && rxSize > 0)
+					if(valid && ctx->rx_to_uart == true && rxSize > 0)
 					{
 						bool delivered = false;
 						rx_raw_data = pvPortMalloc(rxSize);
@@ -1330,6 +1534,7 @@ void ru_radio_process_IRQ(radio_context_t *ctx)
 							rx_pkt->size = (uint8_t)rxSize;
 							rx_pkt->rx_rssi = RSSI;
 							rx_pkt->rx_snr = SNR;
+							rx_pkt->rx_has_snr = hasSnr;
 
 							memset(&txm, 0, sizeof(txm));
 							txm.cmd = CMD_MAIN_RF_RX_PACKET;

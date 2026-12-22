@@ -47,6 +47,7 @@ The dongle has 3 LEDs serving these functions:
 | **TX power** | 0 to +22 dBm |
 | **Spreading Factor** | SF5 to SF12 |
 | **Bandwidths** | 7.81 kHz to 500 kHz |
+| **Modulation** | LoRa; GFSK too on board rev 2 (nRF54L05), see [GFSK in the manual](AT_LORA_DONGLE_MANUAL_EN.md#gfsk-modulation-board-rev-2-only) |
 
 > **Note:** RF path is optimized for 868 MHz band (EU: 863-870 MHz, USA: 915 MHz). The further from the operating band, the less power can be transmitted/received.
 

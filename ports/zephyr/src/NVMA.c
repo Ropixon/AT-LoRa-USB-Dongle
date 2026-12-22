@@ -1,11 +1,17 @@
 /* Ropixon configuration storage. The STM32 NVMA API is retained; one NVS
  * record commits the complete configuration atomically on the nRF RRAM.
  * A record that cannot be read is never overwritten silently: the dongle then
- * runs read-only on defaults until AT+FACTORY_RST writes a new record. */
+ * runs read-only on defaults until AT+FACTORY_RST writes a new record.
+ *
+ * Version 2 appends the modem selection and the GFSK settings to the
+ * version 1 layout. A version 1 record is migrated at start-up: its values
+ * are kept and the new fields get their defaults. Older firmware cannot read
+ * a version 2 record and runs read-only on defaults until AT+FACTORY_RST. */
 #include "main.h"
 #include "NVMA.h"
 
 #include <errno.h>
+#include <stddef.h>
 #include <zephyr/drivers/flash.h>
 #include <zephyr/fs/nvs.h>
 #include <zephyr/kernel.h>
@@ -15,7 +21,7 @@
 LOG_MODULE_REGISTER(nvma, LOG_LEVEL_INF);
 
 #define NVMA_NVS_ID 1
-#define NVMA_STORAGE_VERSION 1
+#define NVMA_STORAGE_VERSION 2
 #define NVMA_SAVED_PACKET_CAPACITY 256
 BUILD_ASSERT(NVMA_MAX_PACKET_SIZE <= NVMA_SAVED_PACKET_CAPACITY);
 
@@ -52,7 +58,15 @@ typedef struct
     uint32_t uart_baud;
     uint32_t rx_format;
     uint8_t saved_packet[NVMA_SAVED_PACKET_CAPACITY];
+    /* Version 2 */
+    uint32_t tx_modem;
+    uint32_t rx_modem;
+    NVMA_GfskConfig_t gfsk_tx;
+    NVMA_GfskConfig_t gfsk_rx;
 } nvma_config_t;
+
+/* A version 1 record ends with the saved packet. */
+#define NVMA_RECORD_V1_SIZE offsetof(nvma_config_t, tx_modem)
 
 K_MUTEX_DEFINE(eeprom_mutex);
 
@@ -76,6 +90,44 @@ static void NVMA_RequireReadyLocked(void)
     {
         NVMA_Fatal(-ENODEV);
     }
+}
+
+static NVMA_GfskConfig_t NVMA_GfskDefaults(void)
+{
+    NVMA_GfskConfig_t defaults =
+    {
+        .freq = NVMA_DEFAULT_FREQ_TX,
+        .bitrate = NVMA_DEFAULT_GFSK_BITRATE,
+        .fdev = NVMA_DEFAULT_GFSK_FDEV,
+        .rx_bw = NVMA_DEFAULT_GFSK_RX_BW,
+        .preamble = NVMA_DEFAULT_GFSK_PREAMBLE,
+        .crc_poly = NVMA_DEFAULT_GFSK_CRC_POLY,
+        .crc_seed = NVMA_DEFAULT_GFSK_CRC_SEED,
+        .whitening_seed = NVMA_DEFAULT_GFSK_WHITENING_SEED,
+        .sync_word = { 0xC1, 0x94, 0xC1 },
+        .sync_word_bits = 24,
+        .power = NVMA_DEFAULT_TX_POWER,
+        .shaping = NVMA_DEFAULT_GFSK_SHAPING,
+        .crc = NVMA_DEFAULT_GFSK_CRC,
+        .crc_inv = NVMA_DEFAULT_GFSK_CRC_INV,
+        .whitening = NVMA_DEFAULT_GFSK_WHITENING,
+        .variable_len = NVMA_DEFAULT_GFSK_VARIABLE_LEN,
+        .payload_len = NVMA_MAX_PACKET_SIZE,
+        .address_mode = NVMA_GFSK_ADDRESS_OFF,
+        .node_addr = 0,
+        .broadcast_addr = 0
+    };
+    return defaults;
+}
+
+/* Fields added by version 2, applied to new records and migrated ones. */
+static void NVMA_SetV2Defaults(nvma_config_t *cfg)
+{
+    cfg->version = NVMA_STORAGE_VERSION;
+    cfg->tx_modem = NVMA_DEFAULT_MODEM;
+    cfg->rx_modem = NVMA_DEFAULT_MODEM;
+    cfg->gfsk_tx = NVMA_GfskDefaults();
+    cfg->gfsk_rx = NVMA_GfskDefaults();
 }
 
 static nvma_config_t NVMA_Defaults(void)
@@ -111,6 +163,7 @@ static nvma_config_t NVMA_Defaults(void)
         .uart_baud = NVMA_DEFAULT_UART_BAUD,
         .rx_format = NVMA_DEFAULT_RX_FORMAT
     };
+    NVMA_SetV2Defaults(&defaults);
     return defaults;
 }
 
@@ -189,29 +242,49 @@ void NVMA_Init(void)
         }
     }
 
+    bool migrated = false;
     if (init_error == 0)
     {
+        memset(&config, 0, sizeof(config));
         ssize_t result = nvs_read(&storage, NVMA_NVS_ID, &config, sizeof(config));
+        bool v1_record = (result == (ssize_t)NVMA_RECORD_V1_SIZE && config.version == 1);
         if (result == -ENOENT)
         {
             /* A new NVS has no record. InitDefaults writes the first one. */
             config_loaded = false;
         }
-        else if (result != sizeof(config))
+        else if (result != sizeof(config) && !v1_record)
         {
             init_error = result < 0 ? (int)result : -EBADMSG;
         }
         else if (config.magic != NVMA_INIT_MAGIC_VALUE ||
-                 config.version != NVMA_STORAGE_VERSION ||
+                 (config.version != NVMA_STORAGE_VERSION && !v1_record) ||
                  config.saved_packet_size > NVMA_MAX_PACKET_SIZE)
         {
-            /* Unknown version or damaged record. Version 1 is the only
-             * layout so far, so there is nothing to migrate yet. */
+            /* Unknown version or damaged record */
             init_error = -EBADMSG;
         }
         else
         {
+            if (v1_record)
+            {
+                /* Keep every version 1 value, add the version 2 defaults */
+                NVMA_SetV2Defaults(&config);
+                migrated = true;
+            }
             config_loaded = true;
+        }
+    }
+
+    if (init_error == 0 && migrated)
+    {
+        /* Store the migrated record now, so a failed write shows at start-up
+         * and not at the first setter. If it fails, the version 1 record
+         * stays untouched and the dongle runs read-only on defaults. */
+        init_error = NVMA_WriteLocked(&config);
+        if (init_error == 0)
+        {
+            LOG_INF("Configuration migrated to version %d", NVMA_STORAGE_VERSION);
         }
     }
 
@@ -512,4 +585,54 @@ void NVMA_Get_RX_Format(uint8_t *format)
     {
         *format = RX_FORMAT_HEX;
     }
+}
+
+void NVMA_Get_FSK_Config(bool tx, NVMA_GfskConfig_t *cfg)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    *cfg = tx ? config.gfsk_tx : config.gfsk_rx;
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Set_FSK_Config(bool tx, const NVMA_GfskConfig_t *cfg)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    if (tx)
+    {
+        config.gfsk_tx = *cfg;
+    }
+    else
+    {
+        config.gfsk_rx = *cfg;
+    }
+    /* All fields of the command become durable in one record. */
+    NVMA_SaveLocked();
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+uint8_t NVMA_Get_Modem(bool tx)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    uint32_t modem = tx ? config.tx_modem : config.rx_modem;
+    k_mutex_unlock(&eeprom_mutex);
+    return (modem == NVMA_MODEM_GFSK) ? NVMA_MODEM_GFSK : NVMA_MODEM_LORA;
+}
+
+void NVMA_Set_Modem(bool tx, uint8_t modem)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    if (tx)
+    {
+        config.tx_modem = modem;
+    }
+    else
+    {
+        config.rx_modem = modem;
+    }
+    NVMA_SaveLocked();
+    k_mutex_unlock(&eeprom_mutex);
 }

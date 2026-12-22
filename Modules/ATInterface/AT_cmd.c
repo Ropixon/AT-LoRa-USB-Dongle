@@ -29,6 +29,9 @@
  */
 static void AT_HandleFactoryReset(char *params);
 static void AT_HandleHelp(char *params);
+#if HW_HAS_GFSK
+static void AT_HandleAT(char *params);
+#endif
 static void AT_HandleRestartSys(char *params);
 static void AT_HandleIdentify(char *params);
 static void AT_HandleCaps(char *params);
@@ -58,8 +61,13 @@ typedef struct
 #define BW_TABLE "BW index: 0=7.81, 1=10.42, 2=15.63, 3=20.83, 4=31.25, 5=41.67, 6=62.5, 7=125, 8=250, 9=500 kHz"
 /* Table of AT commands */
 const AT_Command_Struct AT_Commands[] = {
+#if HW_HAS_GFSK
+    {"AT",                       AT_HandleAT,            0,                                 "AT - Basic test command, short overview and modem state", ""},
+    {"AT+HELP",                  AT_HandleHelp,          0,                                 "AT+HELP - List all supported commands",           "=BASIC|LORA|GFSK|RF (one section)"},
+#else
     {"AT",                       AT_HandleHelp,          0,                                 "AT - Basic test command",                         ""},
     {"AT+HELP",                  AT_HandleHelp,          0,                                 "AT+HELP - List all supported commands",           ""},
+#endif
     {"AT+IDENTIFY",              AT_HandleIdentify,      0,                                 "AT+IDENTIFY - Identify the device (returns unique ID)",               ""},
     {"AT+CAPS",                  AT_HandleCaps,          0,                                 "AT+CAPS - List firmware capabilities",            ""},
     {"AT+FACTORY_RST",          AT_HandleFactoryReset,  0,                                 "AT+FACTORY_RST - Reset all settings to defaults",      ""},
@@ -109,7 +117,22 @@ const AT_Command_Struct AT_Commands[] = {
     
     /* RF TOA command */
     {"AT+RF_GET_TOA",               NULL,               SYS_CMD_RF_GET_TOA,                  "AT+RF_GET_TOA - Get TOA (TX config)",             "=<packet_size_bytes>"},
-    {"AT+RF_GET_TSYM",              NULL,               SYS_CMD_RF_GET_TSYM,                 "AT+RF_GET_TSYM - Get symbol time in us (TX config)", ""},
+    {"AT+RF_GET_TSYM",              NULL,               SYS_CMD_RF_GET_TSYM,                 "AT+RF_GET_TSYM - Get symbol time in us (TX config), GFSK: bit time", ""},
+
+#if HW_HAS_GFSK
+    /* Modem selection and GFSK settings */
+    {"AT+RF_TX_MODEM",              NULL,               SYS_CMD_TX_MODEM,                    "AT+RF_TX_MODEM - Select TX modem", "=LORA|GFSK, ?"},
+    {"AT+RF_RX_MODEM",              NULL,               SYS_CMD_RX_MODEM,                    "AT+RF_RX_MODEM - Select RX modem, restarts RX", "=LORA|GFSK, ?"},
+    {"AT+FSK_TX_SET",               NULL,               SYS_CMD_FSK_TX_SET,                  "AT+FSK_TX_SET - Set multiple GFSK TX params",
+        "=Freq:<Hz>,Power:<0-22>,Bitrate:<600-300000>,Fdev:<Hz>,Shaping:<OFF|BT0.3|BT0.5|BT0.7|BT1>,Preamble:<bits>,"
+        "SyncWord:<hex, max 8 B>,SyncWordLen:<0-64 bits>,CRC:<0|1|2 B>,CRCInv:<0|1>,CRCPoly:<hex>,CRCSeed:<hex>,"
+        "Whitening:<0|1>,WhiteningSeed:<hex>,Variable:<0|1>, ?"},
+    {"AT+FSK_RX_SET",               NULL,               SYS_CMD_FSK_RX_SET,                  "AT+FSK_RX_SET - Set multiple GFSK RX params",
+        "=Freq:<Hz>,Bitrate:<600-300000>,Fdev:<Hz>,RxBw:<Hz>,Shaping:<OFF|BT0.3|BT0.5|BT0.7|BT1>,Preamble:<bits>,"
+        "SyncWord:<hex, max 8 B>,SyncWordLen:<0-64 bits>,CRC:<0|1|2 B>,CRCInv:<0|1>,CRCPoly:<hex>,CRCSeed:<hex>,"
+        "Whitening:<0|1>,WhiteningSeed:<hex>,Variable:<0|1>,PayloadLen:<1-255>,"
+        "Address:<OFF|NODE|NODE_BROADCAST>,NodeAddr:<hex>,BroadcastAddr:<hex>, ?"},
+#endif
     
 #if HW_HAS_AUX_PINS
     /* AUX GPIO commands */
@@ -297,90 +320,185 @@ static  void AT_HandleFactoryReset(char *params)
  * 
  * @param params 
  */
-static void AT_HandleHelp(char *params)
-{   
-    UNUSED(params);
-
-    AT_SendStringResponse("\r\nSupported AT commands:\r\n");
-
-    // Základní sekce
-    AT_SendStringResponse("\r\n--- Basic ---\r\n");
-    for (uint16_t i = 0; i < sizeof(AT_Commands) / sizeof(AT_Command_Struct); i++) {
-        if (
-            strcmp(AT_Commands[i].command, "AT") == 0 ||
-            strcmp(AT_Commands[i].command, "AT+HELP") == 0 ||
-            strcmp(AT_Commands[i].command, "AT+IDENTIFY") == 0 ||
-            strcmp(AT_Commands[i].command, "AT+CAPS") == 0 ||
-            strcmp(AT_Commands[i].command, "AT+FACTORY_RST") == 0 ||
-            strcmp(AT_Commands[i].command, "AT+SYS_RESTART") == 0 ||
-            strcmp(AT_Commands[i].command, "AT+UART_BAUD") == 0
-        ) {
-            AT_SendStringResponse((char*)AT_Commands[i].usage);
-            if (strlen(AT_Commands[i].parameters) > 0) {
-                AT_SendStringResponse(" (Par: ");
-                AT_SendStringResponse((char*)AT_Commands[i].parameters);
-                AT_SendStringResponse(")");
-            }
-            AT_SendStringResponse("\r\n");
-        }
-    }
-
-    // LoRa sekce
-    AT_SendStringResponse("\r\n--- LoRa Radio ---\r\n");
-    for (uint16_t i = 0; i < sizeof(AT_Commands) / sizeof(AT_Command_Struct); i++) {
-        if (strstr(AT_Commands[i].command, "LR_") != NULL) {
-            AT_SendStringResponse((char*)AT_Commands[i].usage);
-            if (strlen(AT_Commands[i].parameters) > 0) {
-                AT_SendStringResponse(" (Par: ");
-                AT_SendStringResponse((char*)AT_Commands[i].parameters);
-                AT_SendStringResponse(")");
-            }
-            AT_SendStringResponse("\r\n");
-        }
-    }
-
-    // RF sekce
-    AT_SendStringResponse("\r\n--- RF ---\r\n");
-    for (uint16_t i = 0; i < sizeof(AT_Commands) / sizeof(AT_Command_Struct); i++) {
-        if (strstr(AT_Commands[i].command, "RF_") != NULL) {
-            AT_SendStringResponse((char*)AT_Commands[i].usage);
-            if (strlen(AT_Commands[i].parameters) > 0) {
-                AT_SendStringResponse(" (Par: ");
-                AT_SendStringResponse((char*)AT_Commands[i].parameters);
-                AT_SendStringResponse(")");
-            }
-            AT_SendStringResponse("\r\n");
-        }
-    }
-
-#if HW_HAS_AUX_PINS
-    // AUX sekce
-    AT_SendStringResponse("\r\n--- AUX GPIO ---\r\n");
-    for (uint16_t i = 0; i < sizeof(AT_Commands) / sizeof(AT_Command_Struct); i++) {
-        if (strstr(AT_Commands[i].command, "AUX") != NULL) {
-            AT_SendStringResponse((char*)AT_Commands[i].usage);
-            if (strlen(AT_Commands[i].parameters) > 0) {
-                AT_SendStringResponse(" (Par: ");
-                AT_SendStringResponse((char*)AT_Commands[i].parameters);
-                AT_SendStringResponse(")");
-            }
-            AT_SendStringResponse("\r\n");
-        }
-    }
+/* Sections of AT+HELP, in the order of the full listing */
+typedef enum
+{
+    HELP_SECTION_BASIC,
+    HELP_SECTION_LORA,
+#if HW_HAS_GFSK
+    HELP_SECTION_GFSK,
 #endif
+    HELP_SECTION_RF,
+#if HW_HAS_AUX_PINS
+    HELP_SECTION_AUX,
+#endif
+} help_section_t;
 
+static bool AT_IsInHelpSection(const char *command, help_section_t section)
+{
+    switch (section)
+    {
+        case HELP_SECTION_BASIC:
+            return strcmp(command, "AT") == 0 ||
+                   strcmp(command, "AT+HELP") == 0 ||
+                   strcmp(command, "AT+IDENTIFY") == 0 ||
+                   strcmp(command, "AT+CAPS") == 0 ||
+                   strcmp(command, "AT+FACTORY_RST") == 0 ||
+                   strcmp(command, "AT+SYS_RESTART") == 0 ||
+                   strcmp(command, "AT+UART_BAUD") == 0;
+        case HELP_SECTION_LORA:
+            return strstr(command, "LR_") != NULL;
+#if HW_HAS_GFSK
+        case HELP_SECTION_GFSK:
+            return strstr(command, "FSK_") != NULL;
+#endif
+        case HELP_SECTION_RF:
+            return strstr(command, "RF_") != NULL;
+#if HW_HAS_AUX_PINS
+        case HELP_SECTION_AUX:
+            return strstr(command, "AUX") != NULL;
+#endif
+        default:
+            return false;
+    }
+}
+
+static void AT_PrintHelpSection(const char *title, help_section_t section)
+{
+    AT_SendStringResponse("\r\n--- ");
+    AT_SendStringResponse((char *)title);
+    AT_SendStringResponse(" ---\r\n");
+    for (uint16_t i = 0; i < sizeof(AT_Commands) / sizeof(AT_Command_Struct); i++)
+    {
+        if (AT_IsInHelpSection(AT_Commands[i].command, section))
+        {
+            AT_SendStringResponse((char *)AT_Commands[i].usage);
+            if (strlen(AT_Commands[i].parameters) > 0)
+            {
+                AT_SendStringResponse(" (Par: ");
+                AT_SendStringResponse((char *)AT_Commands[i].parameters);
+                AT_SendStringResponse(")");
+            }
+            AT_SendStringResponse("\r\n");
+        }
+    }
+}
+
+static void AT_PrintHelpNotifications(void)
+{
     // Asynchronni notifikace (nejsou to prikazy)
     AT_SendStringResponse("\r\n--- Async notifications ---\r\n");
+#if HW_HAS_GFSK
+    AT_SendStringResponse("+RX:<len>,<data>,RSSI:<rssi>[,SNR:<snr>] - Received RF packet (if AT+RF_RX_TO_UART=1), GFSK without SNR\r\n");
+#else
     AT_SendStringResponse("+RX:<len>,<data>,RSSI:<rssi>,SNR:<snr> - Received RF packet (if AT+RF_RX_TO_UART=1)\r\n");
+#endif
     AT_SendStringResponse("+TX:DONE - RF transmission finished\r\n");
     AT_SendStringResponse("+TX:BUSY - AT+RF_TX_LBT packet discarded (channel busy or TX cancelled)\r\n");
     AT_SendStringResponse("+CAD:FREE|BUSY|ERROR - AT+RF_CAD result\r\n");
     AT_SendStringResponse("+RADIO:ERROR - Radio not initialized / not responding\r\n");
+}
+
+static void AT_PrintHelpLoraExamples(void)
+{
+    AT_SendStringResponse("  AT+LR_TX_SET=SF:9,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:8,Power:22,LDRO:2\r\n");
+    AT_SendStringResponse("  AT+LR_RX_SET=SF:9,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:8,LDRO:2\r\n");
+}
+
+#if HW_HAS_GFSK
+static void AT_PrintHelpGfskExamples(void)
+{
+    AT_SendStringResponse("  AT+FSK_TX_SET=Freq:869525000,Bitrate:50000,Fdev:25000,Shaping:BT0.5,Preamble:32,SyncWord:C194C1,CRC:2\r\n");
+    AT_SendStringResponse("  AT+FSK_RX_SET=Freq:869525000,Bitrate:50000,Fdev:25000,RxBw:117300,Shaping:BT0.5,Preamble:32,SyncWord:C194C1,CRC:2\r\n");
+    AT_SendStringResponse("  AT+RF_TX_MODEM=GFSK, AT+RF_RX_MODEM=GFSK - then AT+RF_TX_HEX as with LoRa\r\n");
+}
+
+static void AT_PrintModemState(void)
+{
+    AT_SendStringResponse("TX modem: ");
+    AT_SendStringResponse(NVMA_Get_Modem(true) == NVMA_MODEM_GFSK ? "GFSK" : "LORA");
+    AT_SendStringResponse(", RX modem: ");
+    AT_SendStringResponse(NVMA_Get_Modem(false) == NVMA_MODEM_GFSK ? "GFSK" : "LORA");
+    AT_SendStringResponse("\r\n");
+}
+
+/**
+ * @brief AT - short overview: modem state, basic commands and where to look next.
+ *        The reply contains "AT+" and is longer than 10 characters, which the
+ *        host scripts use to detect the dongle.
+ */
+static void AT_HandleAT(char *params)
+{
+    UNUSED(params);
+
+    AT_SendStringResponse("\r\n" FW_DEVICE_NAME "\r\n");
+    AT_PrintModemState();
+    AT_PrintHelpSection("Basic", HELP_SECTION_BASIC);
+    AT_SendStringResponse("\r\nModem: AT+RF_TX_MODEM=LORA|GFSK, AT+RF_RX_MODEM=LORA|GFSK\r\n");
+    AT_SendStringResponse("Settings: AT+LR_TX_SET / AT+LR_RX_SET (LoRa), AT+FSK_TX_SET / AT+FSK_RX_SET (GFSK)\r\n");
+    AT_SendStringResponse("More: AT+HELP (all), AT+HELP=BASIC|LORA|GFSK|RF\r\n");
+}
+#endif
+
+static void AT_HandleHelp(char *params)
+{
+#if HW_HAS_GFSK
+    // AT+HELP=<section>: jen jedna sekce
+    if (params[0] != '\0' && strcmp(params, "?") != 0)
+    {
+        if (strcasecmp(params, "BASIC") == 0)
+        {
+            AT_PrintHelpSection("Basic", HELP_SECTION_BASIC);
+        }
+        else if (strcasecmp(params, "LORA") == 0)
+        {
+            AT_PrintHelpSection("LoRa Radio", HELP_SECTION_LORA);
+            AT_SendStringResponse("\r\nExamples:\r\n");
+            AT_PrintHelpLoraExamples();
+        }
+        else if (strcasecmp(params, "GFSK") == 0)
+        {
+            AT_PrintHelpSection("GFSK Radio", HELP_SECTION_GFSK);
+            AT_SendStringResponse("\r\nExamples:\r\n");
+            AT_PrintHelpGfskExamples();
+        }
+        else if (strcasecmp(params, "RF") == 0)
+        {
+            AT_PrintHelpSection("RF", HELP_SECTION_RF);
+            AT_PrintHelpNotifications();
+        }
+        else
+        {
+            AT_SendStringResponse("ERROR: Unknown help section, use BASIC, LORA, GFSK or RF\r\n");
+        }
+        return;
+    }
+#else
+    UNUSED(params);
+#endif
+
+    AT_SendStringResponse("\r\nSupported AT commands:\r\n");
+#if HW_HAS_GFSK
+    AT_PrintModemState();
+#endif
+
+    AT_PrintHelpSection("Basic", HELP_SECTION_BASIC);
+    AT_PrintHelpSection("LoRa Radio", HELP_SECTION_LORA);
+#if HW_HAS_GFSK
+    AT_PrintHelpSection("GFSK Radio", HELP_SECTION_GFSK);
+#endif
+    AT_PrintHelpSection("RF", HELP_SECTION_RF);
+#if HW_HAS_AUX_PINS
+    AT_PrintHelpSection("AUX GPIO", HELP_SECTION_AUX);
+#endif
+    AT_PrintHelpNotifications();
 
     // Add examples for complex commands
     AT_SendStringResponse("\r\nExamples for complex commands:\r\n");
-    AT_SendStringResponse("  AT+LR_TX_SET=SF:9,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:8,Power:22,LDRO:2\r\n");
-    AT_SendStringResponse("  AT+LR_RX_SET=SF:9,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:8,LDRO:2\r\n");
+    AT_PrintHelpLoraExamples();
+#if HW_HAS_GFSK
+    AT_PrintHelpGfskExamples();
+#endif
 }
 
 /**
@@ -426,10 +544,16 @@ static void AT_HandleCaps(char *params)
 {
     UNUSED(params);
 
-#if HW_HAS_AUX_PINS
-    AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,AUX,AUX_PWM_HW,UART_BAUD\r\n");
+#if HW_HAS_GFSK
+#define AT_CAPS_GFSK ",GFSK"
 #else
-    AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,UART_BAUD\r\n");
+#define AT_CAPS_GFSK ""
+#endif
+
+#if HW_HAS_AUX_PINS
+    AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,AUX,AUX_PWM_HW,UART_BAUD" AT_CAPS_GFSK "\r\n");
+#else
+    AT_SendStringResponse("+CAPS:HOST_V1,TX_DONE,RX_TO_UART,RX_FORMAT,RX_SNR,RADIO_ERR,TX_SAVED,TX_CW,TX_LBT,CAD,TOA,UART_BAUD" AT_CAPS_GFSK "\r\n");
 #endif
 }
 
