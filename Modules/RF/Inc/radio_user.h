@@ -12,8 +12,8 @@
 #include "RF_Task.h"
 
 
-#define RF_HEART_BEAT_TIMEOUT_MS			(3*CONST_1_MIN)
 #define RF_EVENT_LED_TIMEOUT_MS				(100)
+#define RF_TX_TIMEOUT_MARGIN_MS				(500)	// rezerva nad dobou vysilani paketu
 
 
 /**
@@ -41,8 +41,13 @@ void ru_radio_process_commands( RFCommands_e cmd,radio_context_t *ctx, const dat
 void ru_radio_process_IRQ( radio_context_t *ctx);
 radio_modes_e	ru_get_radio_last_status( radio_context_t	*ctx);
 bool ru_radio_send_packet(uint8_t *data, uint8_t size, radio_context_t	*ctx);
+bool ru_radio_is_sending_packet(radio_context_t *ctx);
+void ru_radio_cancel_tx(radio_context_t *ctx);
+void ru_radio_abort_pending(radio_context_t *ctx);
+TickType_t ru_radio_next_wait(radio_context_t *ctx);
+void ru_radio_deadline_event(radio_context_t *ctx);
+bool ru_radio_irq_pin_active(radio_context_t *ctx);
 void ru_radio_send_packet_lbt(packet_info_t *pkt, uint32_t max_delay_ms, bool tx_on_timeout, radio_context_t *ctx);
-void ru_radio_lbt_timer_event(radio_context_t *ctx);
 void ru_radio_lbt_abort(radio_context_t *ctx);
 bool ru_radioCleanAndStandby(ral_standby_cfg_t standbyMode, radio_context_t *ctx);
 bool ru_radioCleanAndSleep( bool onlySleep, radio_context_t *ctx);
@@ -50,7 +55,7 @@ bool ru_radioInit(radio_context_t	*ctx);
 void ru_sx1262_assign( radio_context_t	*ctx);
 void ru_radio_rfSwitch(bool tx,radio_context_t	*ctx);
 void ru_radio_cad_check(radio_context_t *ctx);
-void ru_radio_start_rx(radio_context_t	*ctx);
+bool ru_radio_start_rx(radio_context_t	*ctx);
 uint32_t ru_calculate_toa_ms(uint8_t packetSize);
 uint32_t ru_calculate_symbol_time_us(void);
 

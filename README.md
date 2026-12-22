@@ -177,6 +177,8 @@ AT+LR_TX_SET=SF:7,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:
 AT+LR_RX_SET=SF:7,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:8,LDRO:2
 ```
 
+`AT+LR_TX_SET` and `AT+LR_RX_SET` accept any subset of `KEY:value` pairs (keys are case-insensitive): `SF`, `BW`, `CR`, `Freq`, `IQInv`, `HeaderMode`, `CRC`, `Preamble`, `LDRO`, `SyncWord` (2 hex digits), TX only `Power`, RX only `PayloadLen` (used with implicit header, where the receiver must know the exact packet length; 0 = 255 B, which suits explicit header). All values are checked first. A valid command answers a single `OK`; an invalid one answers a single `ERROR: ...` line and changes nothing. The nRF54L05 board stores the whole command in one write; the STM32 EEPROM stores the changed values one by one, so a power loss during the write can keep part of them. Firmware up to 1.4.0 answered `OK` for every parameter and kept the values set before an error. `AT+LR_TX_SET?` and `AT+LR_RX_SET?` list the current values; `AT+LR_RX_SET?` no longer lists the TX power.
+
 > **Tip:** Use [Semtech LoRa Calculator](https://www.semtech.com/design-support/lora-calculator) (select SX1262) to understand how different modulation settings affect your data/packet.
 
 **Simple rule:** High BW + low SF = faster data rate but shorter range. Low BW + high SF = longer range but slower. Use `AT+RF_GET_TOA=<packet_size>` to check Time on Air.
@@ -220,13 +222,13 @@ Result of `AT+RF_CAD` (see above).
 ```
 +TX:BUSY
 ```
-Sent when an `AT+RF_TX_LBT` packet was not transmitted: the channel stayed busy, another `AT+RF_TX_LBT` was still pending, or another radio command (`AT+RF_TX_HEX`, `AT+RF_TX_CW`...) cancelled it.
+Sent when a packet was not transmitted: the channel stayed busy for an `AT+RF_TX_LBT` packet, another `AT+RF_TX_LBT` was still pending, another radio command (`AT+RF_TX_HEX`, `AT+RF_TX_CW`...) cancelled it, or `AT+RF_TX_HEX` / `AT+RF_TX_TXT` / `AT+RF_TX_SAVED` arrived while the previous packet was still being transmitted. The packet being transmitted is not interrupted and still ends with `+TX:DONE`. `+TX:BUSY` also ends a packet whose transmission a radio fault interrupted, and a packet requested while the radio is not working. Every accepted packet ends with exactly one `+TX:DONE` or `+TX:BUSY`. If the serial output stays blocked for over a second (nRF54L05), that line can be dropped, so the host should still use its own timeout.
 
 **Radio error:**
 ```
 +RADIO:ERROR
 ```
-Sent when the LoRa radio (SX1262) could not be initialized at startup, or when a transmission (`AT+RF_TX_*`, `AT+RF_TX_CW`) or a channel check (`AT+RF_CAD`) is requested while the radio is not working. The dongle does not restart in this case - AT commands keep working, but no `+TX:DONE` / `+RX:` will follow. Check the hardware and use `AT+SYS_RESTART` to try again.
+Reports the state of the LoRa radio (SX1262), not the result of a packet (packets end with `+TX:DONE` or `+TX:BUSY`). Sent when the radio could not be initialized at startup, when a transmission (`AT+RF_TX_*`, `AT+RF_TX_CW`) or a channel check (`AT+RF_CAD`) is requested while the radio is not working, or when any radio operation fails (SPI, RX, CAD, TX) or `+TX:DONE` does not arrive in time. After a failure the dongle resets and initializes the radio again (up to three attempts) and returns to RX. If that does not help and the radio worked since start-up, the dongle restarts itself. If the radio could not be initialized at start-up, the dongle does not retry and does not restart: AT commands keep working, but no `+TX:DONE` / `+RX:` will follow; check the hardware and use `AT+SYS_RESTART` to try again.
 
 ### Saved Packets and Periodic Transmission
 
@@ -235,10 +237,10 @@ Store one packet in NVM memory for later or periodic transmission:
 | Command | Description | Example |
 |---------|-------------|---------|
 | `AT+RF_SAVE_PACKET` | Save packet to memory | `AT+RF_SAVE_PACKET=010203` |
-| `AT+RF_TX_SAVED` | Transmit saved packet once | `AT+RF_TX_SAVED` |
+| `AT+RF_TX_SAVED` | Transmit saved packet once (`=1` also accepted); `ERROR: No packet saved` without a saved packet | `AT+RF_TX_SAVED` |
 | `AT+RF_TX_SAVED_REPEAT` | Start/stop periodic TX | `AT+RF_TX_SAVED_REPEAT=ON` |
 | `AT+RF_TX_NVM_PERIOD` | Set TX period in ms | `AT+RF_TX_NVM_PERIOD=1000` |
-| `AT+RF_TX_PERIOD_STATUS` | Query periodic TX status | `AT+RF_TX_PERIOD_STATUS?` |
+| `AT+RF_TX_PERIOD_STATUS` | Periodic TX status as `<active 0/1>,<period_ms>`, e.g. `1,1000` | `AT+RF_TX_PERIOD_STATUS?` |
 
 ### RF Test Commands
 

@@ -23,8 +23,18 @@ typedef enum
 	RF_MODE_CAD		=	3,
 	RF_MODE_IDLE	=	4,
 	RF_MODE_LBT_CAD	=	5,
+	RF_MODE_TX_CW	=	6,		// nemodulovana nosna, nekonci zadnym IRQ
 
 }radio_modes_e;
+
+/*
+ * Termin zpracovany primo v RF tasku (ceka na frontu nejvyse do nej)
+ */
+typedef struct
+{
+	bool			active;
+	TickType_t		due;
+}radio_deadline_t;
 
 
 
@@ -58,6 +68,7 @@ typedef struct
 	uint32_t		tcad_ms;		//odhad delky jednoho CAD
 	bool			tx_on_timeout;	//po deadlinu odeslat i do obsazeneho kanalu
 	bool			cad_only;		//bezi samostatny CAD (AT+RF_CAD), ceka se na vysledek
+	radio_deadline_t timer;			//backoff a pojistka proti ztracenemu CAD_DONE
 }lbt_ctx_t;
 
 /*
@@ -135,12 +146,7 @@ typedef struct RF_StateAutomat
 
 typedef struct
 {
-	//TimerResource_t	rfTimer;
-	TimerResource_t	rfHBTimer;	// pokud SX1262 nevykona delsi dobu zadnou akci,
-								// tak ho znovu aktivujeme
 	TimerResource_t rfEventLedTimer; // LED indikace udalosti (RX/TX)
-	TimerResource_t rfLbtTimer;		// LBT: backoff a pojistka proti ztracenemu CAD_DONE
-
 
 }RFTimers_t;
 
@@ -151,7 +157,12 @@ typedef struct
 	RFTimers_t			timers;
 	bool				rx_to_uart;		//true, false
 	bool				radio_ok;		//false = init SX1262 selhal, na radio nesahame
+	bool				radio_fault;	//operace s SX1262 selhala, RF task radio obnovi
+	bool				radio_started;	//radio od startu MCU aspon jednou fungovalo
+	bool				txInterrupted;	//chyba prerusila vysilani paketu, dluzime mu +TX:BUSY
 	lbt_ctx_t			lbt;
+	radio_deadline_t	txTimeout;		//pojistka proti ztracenemu TX_DONE
+	uint32_t			rxDropped;		//prijate pakety zahozene pro nedostatek pameti/mista
 
 } radio_context_t;
 

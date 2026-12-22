@@ -36,10 +36,8 @@ typedef enum
 #define UNUSED(value) ((void)(value))
 #define HAL_MAX_DELAY UINT32_MAX
 #define DATA_EEPROM_BASE 0
-#define LED_GREEN_GPIO_Port (&platform_led_green)
 #define LED_BLUE_GPIO_Port (&platform_led_blue)
 #define LED_RED_GPIO_Port (&platform_led_red)
-#define LED_GREEN_Pin 1
 #define LED_BLUE_Pin 1
 #define LED_RED_Pin 1
 
@@ -54,10 +52,13 @@ static inline void HAL_Delay(uint32_t milliseconds)
 {
     k_msleep(milliseconds);
 }
+void SP_FlushTx(uint32_t margin_ms);
 #undef NVIC_SystemReset
 #define NVIC_SystemReset platform_system_reset
 static inline void platform_system_reset(void)
 {
+    /* Let the last reply (OK before a restart or baud change) leave the DMA ring. */
+    SP_FlushTx(100);
     sys_reboot(SYS_REBOOT_COLD);
 }
 void Error_Handler(void);

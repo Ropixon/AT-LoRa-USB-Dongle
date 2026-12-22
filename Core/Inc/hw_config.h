@@ -98,5 +98,7 @@
 
 /* Both STM32 board revisions route aux1-aux8 to the connector. */
 #define HW_HAS_AUX_PINS 1
+/* Both STM32 board revisions have the green heartbeat LED. */
+#define HW_HAS_GREEN_LED 1
 
 #endif /* HW_CONFIG_H */

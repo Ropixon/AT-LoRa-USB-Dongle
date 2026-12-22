@@ -105,12 +105,14 @@ int main(void)
     }
 
     /* Complete persistence initialization before either task accesses settings.
-     * The shared MainTask repeats these idempotent calls before opening AT. */
+     * The shared MainTask repeats these idempotent calls before opening AT.
+     * An unreadable record does not stop the start: AT stays available on
+     * defaults (read-only) so the host can see it and run AT+FACTORY_RST. */
     NVMA_Init();
-    if (!NVMA_InitDefaults())
+    (void)NVMA_InitDefaults();
+    if (NVMA_IsReadOnly())
     {
-        printk("Configuration initialization failed\n");
-        return -EIO;
+        printk("Stored configuration unreadable, running read-only on defaults\n");
     }
     app_rtos_init();
 

@@ -13,6 +13,7 @@
 #include "main.h"
 #include "NVMA.h"
 #include "semphr.h"
+#include <string.h>
 
 
 static SemaphoreHandle_t xEepromMutex;
@@ -112,7 +113,7 @@ bool NVMA_InitDefaults(void)
         NVMA_Set_UART_Baud(NVMA_DEFAULT_UART_BAUD);
         NVMA_Set_LR_TX_Period_TX(NVMA_DEFAULT_TX_PERIOD);
         NVMA_Set_LR_RX_PldLen(NVMA_DEFAULT_RX_PLDLEN);
-        NVMA_Set_LR_Pckt_Size(0);  // No saved packet TODO
+        NVMA_Set_LR_Saved_Packet(NULL, 0);  // No saved packet
         NVMA_Set_LR_SyncWord_TX(NVMA_DEFAULT_SYNC_WORD);
         NVMA_Set_LR_SyncWord_RX(NVMA_DEFAULT_SYNC_WORD);
         
@@ -137,6 +138,7 @@ bool NVMA_InitDefaults(void)
         // Verify ALL parameters
         uint32_t freq_tx, freq_rx, period, baud;
         uint16_t pream_tx, pream_rx, pckt_size;
+        uint8_t saved_packet[NVMA_MAX_PACKET_SIZE];
         uint8_t power, sf_tx, sf_rx, bw_tx, bw_rx, iq_tx, iq_rx;
         uint8_t cr_tx, cr_rx, hdr_tx, hdr_rx, crc_tx, crc_rx;
         uint8_t ldro_tx, ldro_rx, rx_uart, rx_format, pldlen;
@@ -165,7 +167,7 @@ bool NVMA_InitDefaults(void)
         NVMA_Get_UART_Baud(&baud);
         NVMA_Get_LR_TX_Period_TX(&period);
         NVMA_Get_LR_RX_PldLen(&pldlen);
-        NVMA_Get_LR_Saved_Pckt_Size(&pckt_size);
+        pckt_size = NVMA_Get_LR_Saved_Packet(saved_packet, sizeof(saved_packet));
         
         // Verify each parameter
         if (freq_tx != NVMA_DEFAULT_FREQ_TX) success = false;
@@ -687,64 +689,62 @@ void NVMA_Get_LR_Active_RX_To_UART(uint8_t *active)
 
 
 /**
- * @brief 
- * 
- * @param size 
+ * @brief Save the packet for AT+RF_TX_SAVED. The length is cleared first and
+ *        written last, so an interrupted write leaves no saved packet instead
+ *        of the old length combined with partly new data. The length is set
+ *        only after every data byte was programmed and read back.
+ * @return true when the packet is stored
  */
-void NVMA_Get_LR_Saved_Pckt_Size(uint16_t   *size)
+bool NVMA_Set_LR_Saved_Packet(const uint8_t *pckt, uint16_t size)
 {
-    xSemaphoreTake(xEepromMutex, portMAX_DELAY);
-    *size = *((uint16_t *)EE_ADDR_LR_SAVED_PCKT_SIZE);
-    xSemaphoreGive(xEepromMutex);
-}
+    bool ok = true;
 
-/**
- * @brief 
- * 
- * @param size 
- */
-void NVMA_Set_LR_Pckt_Size(uint16_t size)
-{
+    if (size > NVMA_MAX_PACKET_SIZE || (size != 0 && pckt == NULL))
+    {
+        return false;
+    }
+
     xSemaphoreTake(xEepromMutex, portMAX_DELAY);
     NVMA_ClearFlashErrors();
     HAL_FLASHEx_DATAEEPROM_Unlock();
-    HAL_FLASHEx_DATAEEPROM_Program(FLASH_TYPEPROGRAMDATA_WORD, EE_ADDR_LR_SAVED_PCKT_SIZE, size);
-    HAL_FLASHEx_DATAEEPROM_Lock();
-    xSemaphoreGive(xEepromMutex);
-}
-
-
-/**
- * @brief 
- * 
- * @param pckt 
- */
-void NVMA_Set_LR_TX_RF_PCKT(uint8_t *pckt, size_t size)
-{   
-    xSemaphoreTake(xEepromMutex, portMAX_DELAY);
-    NVMA_ClearFlashErrors();
-    HAL_FLASHEx_DATAEEPROM_Unlock();
-    for (size_t i = 0; i < size; i++)
+    ok = (HAL_FLASHEx_DATAEEPROM_Program(FLASH_TYPEPROGRAMDATA_WORD, EE_ADDR_LR_SAVED_PCKT_SIZE, 0) == HAL_OK);
+    for (uint16_t i = 0; ok && i < size; i++)
     {
-        HAL_FLASHEx_DATAEEPROM_Program(FLASH_TYPEPROGRAMDATA_BYTE, EE_ADDR_LR_TX_RF_PCKT + (i * sizeof(uint8_t)), pckt[i]);
+        ok = (HAL_FLASHEx_DATAEEPROM_Program(FLASH_TYPEPROGRAMDATA_BYTE, EE_ADDR_LR_TX_RF_PCKT + i, pckt[i]) == HAL_OK) &&
+             (*((uint8_t *)(EE_ADDR_LR_TX_RF_PCKT + i)) == pckt[i]);
+    }
+    if (ok)
+    {
+        ok = (HAL_FLASHEx_DATAEEPROM_Program(FLASH_TYPEPROGRAMDATA_WORD, EE_ADDR_LR_SAVED_PCKT_SIZE, size) == HAL_OK) &&
+             (*((uint16_t *)EE_ADDR_LR_SAVED_PCKT_SIZE) == size);
     }
     HAL_FLASHEx_DATAEEPROM_Lock();
     xSemaphoreGive(xEepromMutex);
+
+    return ok;
 }
 
 /**
- * @brief 
- * 
- * @param pckt 
+ * @brief Read the saved packet.
+ * @return packet length, 0 when nothing is saved or it does not fit into capacity
  */
-void NVMA_Get_LR_TX_RF_PCKT(uint8_t *pckt, size_t size)
-{   
+uint16_t NVMA_Get_LR_Saved_Packet(uint8_t *pckt, size_t capacity)
+{
+    uint16_t size;
+
     xSemaphoreTake(xEepromMutex, portMAX_DELAY);
-    for (size_t i = 0; i < size; i++)
+    size = *((uint16_t *)EE_ADDR_LR_SAVED_PCKT_SIZE);
+    if (size > NVMA_MAX_PACKET_SIZE || size > capacity || pckt == NULL)
     {
-        pckt[i] = *((uint8_t *)(EE_ADDR_LR_TX_RF_PCKT + (i * sizeof(uint8_t))));
+        size = 0;
+    }
+    for (uint16_t i = 0; i < size; i++)
+    {
+        pckt[i] = *((uint8_t *)(EE_ADDR_LR_TX_RF_PCKT + i));
     }
     xSemaphoreGive(xEepromMutex);
+
+    return size;
 }
 
 /**
@@ -885,7 +885,7 @@ bool NVMA_Is_Valid_Baud(uint32_t baud)
 
 /**
  * @brief Set UART baud rate
- * @param baud Baud rate (9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600)
+ * @param baud Baud rate (9600, 19200, 38400, 57600, 115200, 230400)
  */
 void NVMA_Set_UART_Baud(uint32_t baud)
 {   
@@ -900,7 +900,7 @@ void NVMA_Set_UART_Baud(uint32_t baud)
 /**
  * @brief Get UART baud rate from NVMA
  * @param baud Pointer to store baud rate
- * @note Returns default 115200 if stored value is invalid
+ * @note Returns NVMA_DEFAULT_UART_BAUD if stored value is invalid
  */
 void NVMA_Get_UART_Baud(uint32_t *baud)
 {   
@@ -980,4 +980,85 @@ void NVMA_Get_LR_SyncWord_RX(uint8_t *sync_word)
     xSemaphoreTake(xEepromMutex, portMAX_DELAY);
     *sync_word = *((uint8_t *)EE_ADDR_LR_SYNC_WORD_RX);
     xSemaphoreGive(xEepromMutex);
+}
+
+
+bool NVMA_IsReadOnly(void)
+{
+    /* The STM32 data EEPROM is always readable. */
+    return false;
+}
+
+void NVMA_Get_LR_Config(bool tx, NVMA_LoraConfig_t *cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+
+    if (tx)
+    {
+        NVMA_Get_LR_Freq_TX(&cfg->freq);
+        NVMA_Get_LR_TX_Power(&cfg->power);
+        NVMA_Get_LR_TX_SF(&cfg->sf);
+        NVMA_Get_LR_TX_BW(&cfg->bw);
+        NVMA_Get_LR_TX_CR(&cfg->cr);
+        NVMA_Get_LR_TX_IQ(&cfg->iq);
+        NVMA_Get_LR_HeaderMode_TX(&cfg->header_mode);
+        NVMA_Get_LR_CRC_TX(&cfg->crc);
+        NVMA_Get_LR_PreamSize_TX(&cfg->preamble);
+        NVMA_Get_LR_TX_LDRO(&cfg->ldro);
+        NVMA_Get_LR_SyncWord_TX(&cfg->sync_word);
+    }
+    else
+    {
+        NVMA_Get_LR_Freq_RX(&cfg->freq);
+        NVMA_Get_LR_RX_SF(&cfg->sf);
+        NVMA_Get_LR_RX_BW(&cfg->bw);
+        NVMA_Get_LR_RX_CR(&cfg->cr);
+        NVMA_Get_LR_RX_IQ(&cfg->iq);
+        NVMA_Get_LR_HeaderMode_RX(&cfg->header_mode);
+        NVMA_Get_LR_CRC_RX(&cfg->crc);
+        NVMA_Get_LR_PreamSize_RX(&cfg->preamble);
+        NVMA_Get_LR_RX_LDRO(&cfg->ldro);
+        NVMA_Get_LR_SyncWord_RX(&cfg->sync_word);
+        NVMA_Get_LR_RX_PldLen(&cfg->payload_len);
+    }
+}
+
+/**
+ * @brief Store all settings of one direction. Only changed words are
+ *        programmed to spare EEPROM endurance; the EEPROM has no transactions.
+ */
+void NVMA_Set_LR_Config(bool tx, const NVMA_LoraConfig_t *cfg)
+{
+    NVMA_LoraConfig_t old;
+
+    NVMA_Get_LR_Config(tx, &old);
+
+    if (tx)
+    {
+        if (cfg->freq != old.freq)               NVMA_Set_LR_Freq_TX(cfg->freq);
+        if (cfg->power != old.power)             NVMA_Set_LR_TX_Power(cfg->power);
+        if (cfg->sf != old.sf)                   NVMA_Set_LR_TX_SF(cfg->sf);
+        if (cfg->bw != old.bw)                   NVMA_Set_LR_TX_BW(cfg->bw);
+        if (cfg->cr != old.cr)                   NVMA_Set_LR_TX_CR(cfg->cr);
+        if (cfg->iq != old.iq)                   NVMA_Set_LR_TX_IQ(cfg->iq);
+        if (cfg->header_mode != old.header_mode) NVMA_Set_LR_HeaderMode_TX(cfg->header_mode);
+        if (cfg->crc != old.crc)                 NVMA_Set_LR_CRC_TX(cfg->crc);
+        if (cfg->preamble != old.preamble)       NVMA_Set_LR_PreamSize_TX(cfg->preamble);
+        if (cfg->ldro != old.ldro)               NVMA_Set_LR_TX_LDRO(cfg->ldro);
+        if (cfg->sync_word != old.sync_word)     NVMA_Set_LR_SyncWord_TX(cfg->sync_word);
+    }
+    else
+    {
+        if (cfg->freq != old.freq)               NVMA_Set_LR_Freq_RX(cfg->freq);
+        if (cfg->sf != old.sf)                   NVMA_Set_LR_RX_SF(cfg->sf);
+        if (cfg->bw != old.bw)                   NVMA_Set_LR_RX_BW(cfg->bw);
+        if (cfg->cr != old.cr)                   NVMA_Set_LR_RX_CR(cfg->cr);
+        if (cfg->iq != old.iq)                   NVMA_Set_LR_RX_IQ(cfg->iq);
+        if (cfg->header_mode != old.header_mode) NVMA_Set_LR_HeaderMode_RX(cfg->header_mode);
+        if (cfg->crc != old.crc)                 NVMA_Set_LR_CRC_RX(cfg->crc);
+        if (cfg->preamble != old.preamble)       NVMA_Set_LR_PreamSize_RX(cfg->preamble);
+        if (cfg->ldro != old.ldro)               NVMA_Set_LR_RX_LDRO(cfg->ldro);
+        if (cfg->sync_word != old.sync_word)     NVMA_Set_LR_SyncWord_RX(cfg->sync_word);
+        if (cfg->payload_len != old.payload_len) NVMA_Set_LR_RX_PldLen(cfg->payload_len);
+    }
 }

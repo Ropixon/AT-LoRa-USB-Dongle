@@ -24,7 +24,6 @@ typedef enum
 } GPIO_PinState;
 
 extern GPIO_TypeDef platform_led_blue;
-extern GPIO_TypeDef platform_led_green;
 extern GPIO_TypeDef platform_led_red;
 
 void platform_startup_blink(void);

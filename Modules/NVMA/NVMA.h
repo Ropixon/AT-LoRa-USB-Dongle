@@ -73,10 +73,38 @@
 #define NVMA_DEFAULT_RX_PLDLEN                  0       // Auto
 #define NVMA_DEFAULT_SYNC_WORD                  0x12
 
+// Largest LoRa payload the SX1262 handles and the saved packet capacity
+#define NVMA_MAX_PACKET_SIZE                    255
+
+/* LoRa settings of one direction, stored together by AT+LR_TX_SET / AT+LR_RX_SET.
+ * power is used only for TX, payload_len only for RX. */
+typedef struct
+{
+    uint32_t freq;
+    uint16_t preamble;
+    uint8_t  power;
+    uint8_t  sf;
+    uint8_t  bw;
+    uint8_t  cr;
+    uint8_t  iq;
+    uint8_t  header_mode;
+    uint8_t  crc;
+    uint8_t  ldro;
+    uint8_t  sync_word;
+    uint8_t  payload_len;
+} NVMA_LoraConfig_t;
+
 
 void NVMA_Init(void);
 bool NVMA_InitDefaults(void);
 bool NVMA_FactoryReset(void);
+
+/* true when the stored configuration could not be loaded: the dongle runs on
+ * defaults, keeps the stored record and accepts only queries and AT+FACTORY_RST. */
+bool NVMA_IsReadOnly(void);
+
+void NVMA_Get_LR_Config(bool tx, NVMA_LoraConfig_t *cfg);
+void NVMA_Set_LR_Config(bool tx, const NVMA_LoraConfig_t *cfg);
 
 void NVMA_Set_LR_Freq_TX(uint32_t freq);
 void NVMA_Get_LR_Freq_TX(uint32_t *freq);
@@ -137,11 +165,9 @@ void NVMA_Get_LR_SyncWord_RX(uint8_t *sync_word);
 void NVMA_Set_LR_Active_RX_To_UART(uint8_t active);
 void NVMA_Get_LR_Active_RX_To_UART(uint8_t *active);
 
-void NVMA_Set_LR_Pckt_Size(uint16_t size);
-void NVMA_Get_LR_Saved_Pckt_Size(uint16_t *size);
-
-void NVMA_Set_LR_TX_RF_PCKT(uint8_t *pckt, size_t size);
-void NVMA_Get_LR_TX_RF_PCKT(uint8_t *pckt, size_t size);
+/* Saved packet: length and data are always written and read together. */
+bool NVMA_Set_LR_Saved_Packet(const uint8_t *pckt, uint16_t size);
+uint16_t NVMA_Get_LR_Saved_Packet(uint8_t *pckt, size_t capacity);
 
 void NVMA_Set_LR_TX_Period_TX(uint32_t period);
 void NVMA_Get_LR_TX_Period_TX(uint32_t *period);

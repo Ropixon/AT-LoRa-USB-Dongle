@@ -17,7 +17,7 @@
 
 #define DEBUG_FREQ_OFFSET					0
 
-#define MAX_SIZE_RADIO_BUFFER	253
+#define MAX_SIZE_RADIO_BUFFER	255		// SX1262 maximum LoRa payload
 
 /* RX config */
 #define RF_RX_FREQUENCY							869525000+DEBUG_FREQ_OFFSET

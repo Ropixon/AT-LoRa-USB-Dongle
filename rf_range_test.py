@@ -42,6 +42,8 @@ TEST_FREQUENCY = 869525000
 BAUD_RATES_TO_TRY = [115200, 230400]  # Try common baud rate first, then max supported
 TARGET_BAUD_RATE = 230400  # Target baud rate to set after detection (max supported by dongle)
 TIMEOUT = 5.0  # seconds
+MULTISET_QUIET_S = 0.15  # firmware up to 1.4.0 sends one OK per AT+LR_*_SET parameter
+MULTISET_MAX_WAIT_S = 2.0  # upper limit of that wait
 RX_SETTLE_S = 0.15  # pause after RX configuration before anything is transmitted
 RX_PROCESSING_MARGIN_MS = 300  # UART + radio start + processing + USB on top of TOA (measured ~50-60 ms)
 
@@ -376,6 +378,47 @@ class ATLoraDongle:
         finally:
             self.serial.timeout = original_timeout
     
+    def send_multiset(self, cmd: str) -> Tuple[bool, str]:
+        """Send AT+LR_TX_SET / AT+LR_RX_SET and confirm the stored values.
+
+        Current firmware answers one OK; firmware up to 1.4.0 answers one OK per
+        parameter. Rather than counting replies, read the settings back with
+        AT+LR_*_SET? and compare every requested parameter.
+        """
+        success, response = self.send_command(cmd)
+        if not success:
+            return False, response
+
+        # Let the further OK lines of older firmware arrive before the query.
+        # Asynchronous lines (+RX:) keep the line busy, so the wait is capped.
+        quiet_until = time.time() + MULTISET_QUIET_S
+        give_up = time.time() + MULTISET_MAX_WAIT_S
+        while time.time() < min(quiet_until, give_up):
+            if self.serial.in_waiting > 0:
+                if "ERROR" in self.serial.readline().decode('utf-8', errors='ignore'):
+                    return False, response
+                quiet_until = time.time() + MULTISET_QUIET_S
+            else:
+                time.sleep(0.01)
+
+        query = cmd.split("=", 1)[0] + "?"
+        ok, readback = self.send_command(query)
+        if not ok:
+            return False, readback
+
+        stored = {}
+        for line in readback.splitlines():
+            if ":" in line:
+                key, value = line.split(":", 1)
+                stored[key.strip().upper()] = value.strip().upper()
+
+        requested = cmd.split("=", 1)[1].split(",")
+        for item in requested:
+            key, value = item.split(":", 1)
+            if stored.get(key.strip().upper()) != value.strip().upper():
+                return False, f"{key} not stored as {value}: {readback}"
+        return True, readback
+
     def configure_tx(self, sf: int, bw: int, freq: int, cr: int = 45, power: int = 22, 
                      iq_inv: int = 0, ldro: int = 2, header_mode: int = 0, crc: int = 1, preamble: int = 8, 
                      sync_word: str = "12") -> bool:
@@ -392,8 +435,7 @@ class ATLoraDongle:
             return False
         
         cmd = f"AT+LR_TX_SET=SF:{sf},BW:{bw},CR:{cr},Freq:{freq},IQInv:{iq_inv},HeaderMode:{header_mode},CRC:{crc},Preamble:{preamble},Power:{power},LDRO:{ldro}"
-        # 10 parameters = 10 OK responses expected
-        success, response = self.send_command(cmd, expected_ok_count=10)
+        success, response = self.send_multiset(cmd)
         if success:
             ldro_name = {0: 'off', 1: 'on', 2: 'auto'}.get(ldro, str(ldro))
             logger.info(f"{self.name}: TX configured - SF{sf}, BW{bw}, CR{cr}, Pwr:{power}dBm, LDRO:{ldro_name}, Sync:0x{sync_word}")
@@ -431,8 +473,7 @@ class ATLoraDongle:
             self.send_command(pldlen_cmd)
         
         cmd = f"AT+LR_RX_SET=SF:{sf},BW:{bw},CR:{cr},Freq:{freq},IQInv:{iq_inv},HeaderMode:{header_mode},CRC:{crc},Preamble:{preamble},LDRO:{ldro}"
-        # 9 parameters = 9 OK responses expected
-        success, response = self.send_command(cmd, expected_ok_count=9)
+        success, response = self.send_multiset(cmd)
         if success:
             ldro_name = {0: 'off', 1: 'on', 2: 'auto'}.get(ldro, str(ldro))
             logger.info(f"{self.name}: RX configured - SF{sf}, BW{bw}, CR{cr}, LDRO:{ldro_name}, Hdr:{header_mode}, CRC:{crc}, Sync:0x{sync_word}")

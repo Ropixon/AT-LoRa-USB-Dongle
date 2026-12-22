@@ -13,6 +13,8 @@
 #include "general_sys_cmd.h"
 #include "NVMA.h"
 #include <string.h>
+#include <stddef.h>
+#include <ctype.h>
 #include <strings.h>  // For strcasecmp
 #include <stdlib.h>
 #include <stdio.h>
@@ -56,8 +58,6 @@ const AT_CommandLimit_t AT_CommandLimits[] = {
 
 
 
-// Debouncing RX rekonfigurace (timer zatim nepouzivame, viz TriggerRxReconfig)
-#define RX_RECONFIG_DELAY_MS 50  // Prodleva před odesláním rekonfigurace
 
 // Timer handle pro periodické RF vysílání
 static TimerHandle_t periodicTxTimer = NULL;
@@ -66,8 +66,11 @@ static TimerHandle_t periodicTxTimer = NULL;
 const uint32_t AllowedBandwidths[] = {7810, 10420, 15630, 20830, 31250, 41670, 62500, 125000, 250000, 500000};
 const size_t AllowedBandwidthCount = sizeof(AllowedBandwidths) / sizeof(AllowedBandwidths[0]);
 
-static void _GSC_Handle_TX(uint8_t *data, uint8_t size);
-static void _GSC_Queue_TX(uint32_t cmd, uint8_t *data, uint8_t size, uint32_t maxDelayMs, bool force);
+static bool _GSC_Handle_TX(uint8_t *data, uint8_t size, TickType_t queueTimeout);
+static bool _GSC_Queue_TX(uint32_t cmd, uint8_t *data, uint8_t size, uint32_t maxDelayMs, bool force,
+                          TickType_t queueTimeout);
+static bool _GSC_Handle_MultiSet(bool tx, char *params, bool *rxChanged);
+static void _GSC_Print_MultiSet(bool tx);
 static bool _GSC_Handle_TX_LBT(uint8_t *data);
 static bool GetCommandLimits(eATCommands cmd, int32_t *minValue, int32_t *maxValue, size_t *maxLength);
 static uint8_t HexStringToByteArray(const char *hexStr, uint8_t *byteArray, size_t byteArraySize);
@@ -78,10 +81,9 @@ static bool _GSC_Handle_AUX_PIN_PWM(uint8_t *data, uint8_t size);
 static bool _GSC_Handle_AUX_PIN_SET(uint8_t *data, uint8_t size);
 static bool _GSC_Handle_AUX_STOP(uint8_t *data, uint8_t size);
 #endif
-static void RxReconfigTimerCallback(TimerHandle_t xTimer);
-// static void TriggerRxReconfig(void);  // Currently unused
+static bool _GSC_RequestRxReconfig(void);
 void PeriodicTxTimerCallback(TimerHandle_t xTimer);  // Non-static - used in Main_task.c
-static void StartPeriodicTx(void);
+static bool StartPeriodicTx(void);
 static void StopPeriodicTx(void);
 static bool ParseBoolValue(const char *data, uint8_t *value);
 
@@ -243,17 +245,17 @@ size_t AT_ParseUint8(const uint8_t *data, uint8_t *value, size_t maxLength)
 
 
 /**
- * @brief Timer callback pro odeslání RX rekonfigurace
- * 
- * @param xTimer 
+ * @brief Ask the RF task to restart RX with the stored settings.
+ * @return false when the RF queue stayed full; the settings are stored but
+ *         RX keeps the previous ones until the next reconfiguration
  */
-static void RxReconfigTimerCallback(TimerHandle_t xTimer)
+static bool _GSC_RequestRxReconfig(void)
 {
-    (void)xTimer;
     dataQueue_t txm;
-    txm.ptr = NULL;
+    memset(&txm, 0, sizeof(txm));
     txm.cmd = CMD_RF_RADIO_RECONFIG_RX;
-    RT_SendDataToRFTask(&txm, portMAX_DELAY);
+    // Bounded: the RF task may itself wait for space in the main queue
+    return RT_SendDataToRFTask(&txm, pdMS_TO_TICKS(500));
 }
 
 
@@ -271,15 +273,18 @@ void PeriodicTxTimerCallback(TimerHandle_t xTimer)
         return;
     }
     
-    uint8_t packet[256];
-    uint16_t packetSize;
-    
-    // Načtení uloženého paketu z NVM
-    NVMA_Get_LR_Saved_Pckt_Size(&packetSize);
-    NVMA_Get_LR_TX_RF_PCKT(packet, packetSize);
-    
-    // Využití existující funkce pro odeslání
-    _GSC_Handle_TX(packet, packetSize);
+    uint8_t packet[NVMA_MAX_PACKET_SIZE];
+    uint16_t packetSize = NVMA_Get_LR_Saved_Packet(packet, sizeof(packet));
+
+    // The timer restarts after the packet result. Without a queued packet no
+    // result comes, so retry one period later. The timer service must not block.
+    if (packetSize == 0 || !_GSC_Handle_TX(packet, (uint8_t)packetSize, 0))
+    {
+        if (xTimerStart(xTimer, 0) != pdPASS)
+        {
+            vTimerSetTimerID(xTimer, NULL);     // cannot continue: report it as stopped
+        }
+    }
 }
 
 /**
@@ -301,12 +306,12 @@ void GSC_SetPeriodicTxTimer(TimerHandle_t timer)
  * Načte periodu z NVM a spustí timer. Pokud timer již běží,
  * restartuje ho s novou periodou z NVM.
  */
-static void StartPeriodicTx(void)
+static bool StartPeriodicTx(void)
 {
     if (periodicTxTimer == NULL)
     {
         AT_SendStringResponse("ERROR: Periodic TX timer not initialized\r\n");
-        return;
+        return false;
     }
 
     // Načtení periody z NVM
@@ -318,10 +323,16 @@ static void StartPeriodicTx(void)
     vTimerSetTimerID(periodicTxTimer, (void*)1);
 
     // Změna periody a start/restart timeru
-    xTimerChangePeriod(periodicTxTimer, pdMS_TO_TICKS(period), 0);
-    xTimerStart(periodicTxTimer, 0);
+    if (xTimerChangePeriod(periodicTxTimer, pdMS_TO_TICKS(period), 0) != pdPASS ||
+        xTimerStart(periodicTxTimer, 0) != pdPASS)
+    {
+        vTimerSetTimerID(periodicTxTimer, NULL);
+        AT_SendStringResponse("ERROR: Periodic TX not started\r\n");
+        return false;
+    }
 
     AT_SendStringResponse("OK: Periodic TX started\r\n");
+    return true;
 }
 
 /**
@@ -348,161 +359,205 @@ static void StopPeriodicTx(void)
 }
 
 
+/* Parameters of AT+LR_TX_SET / AT+LR_RX_SET, in the order of the query output.
+ * SYS_CMD_NONE marks a parameter that does not exist for that direction. */
+typedef enum
+{
+    MULTISET_U32,
+    MULTISET_U16,
+    MULTISET_U8,
+    MULTISET_HEX8
+} multiset_type_t;
+
+typedef struct
+{
+    const char      *key;
+    eATCommands     txCmd;
+    eATCommands     rxCmd;
+    size_t          offset;     // field in NVMA_LoraConfig_t
+    multiset_type_t type;
+    uint32_t        minValue;   // used when AT_CommandLimits has no entry
+    uint32_t        maxValue;
+} multiset_param_t;
+
+static const multiset_param_t MultiSetParams[] = {
+    {"SF",         SYS_CMD_TX_SF,         SYS_CMD_RX_SF,         offsetof(NVMA_LoraConfig_t, sf),          MULTISET_U8,   5, 12},
+    {"BW",         SYS_CMD_TX_BW,         SYS_CMD_RX_BW,         offsetof(NVMA_LoraConfig_t, bw),          MULTISET_U8,   0, 9},
+    {"CR",         SYS_CMD_TX_CR,         SYS_CMD_RX_CR,         offsetof(NVMA_LoraConfig_t, cr),          MULTISET_U8,   45, 48},
+    {"FREQ",       SYS_CMD_TX_FREQ,       SYS_CMD_RX_FREQ,       offsetof(NVMA_LoraConfig_t, freq),        MULTISET_U32,  150000000, 960000000},
+    {"IQINV",      SYS_CMD_TX_IQ,         SYS_CMD_RX_IQ,         offsetof(NVMA_LoraConfig_t, iq),          MULTISET_U8,   0, 1},
+    {"HEADERMODE", SYS_CMD_HEADERMODE_TX, SYS_CMD_HEADERMODE_RX, offsetof(NVMA_LoraConfig_t, header_mode), MULTISET_U8,   0, 1},
+    {"CRC",        SYS_CMD_CRC_TX,        SYS_CMD_CRC_RX,        offsetof(NVMA_LoraConfig_t, crc),         MULTISET_U8,   0, 1},
+    {"PREAMBLE",   SYS_CMD_PREAM_SIZE_TX, SYS_CMD_PREAM_SIZE_RX, offsetof(NVMA_LoraConfig_t, preamble),    MULTISET_U16,  1, 65535},
+    {"LDRO",       SYS_CMD_TX_LDRO,       SYS_CMD_RX_LDRO,       offsetof(NVMA_LoraConfig_t, ldro),        MULTISET_U8,   0, 2},
+    {"POWER",      SYS_CMD_TX_POWER,      SYS_CMD_NONE,          offsetof(NVMA_LoraConfig_t, power),       MULTISET_U8,   0, 22},
+    {"SYNCWORD",   SYS_CMD_TX_SYNCWORD,   SYS_CMD_RX_SYNCWORD,   offsetof(NVMA_LoraConfig_t, sync_word),   MULTISET_HEX8, 0, 255},
+    {"PAYLOADLEN", SYS_CMD_NONE,          SYS_CMD_RX_PLDLEN,     offsetof(NVMA_LoraConfig_t, payload_len), MULTISET_U8,   0, 255},
+};
+
 /**
- * @brief 
- * 
- * @param tx 
- * @param params 
+ * @brief Query of AT+LR_TX_SET? / AT+LR_RX_SET?: one KEY:value line per parameter.
  */
-void ProcessRFMultiSetCommand(bool tx, char *params)
-{      
-   bool isQuery = (params[0] == '?' && params[1] == '\0');
-
-    // Seznam příkazů k iteraci
-    eATCommands commands[] = {
-        tx ? SYS_CMD_TX_SF : SYS_CMD_RX_SF,
-        tx ? SYS_CMD_TX_BW : SYS_CMD_RX_BW,
-        tx ? SYS_CMD_TX_CR : SYS_CMD_RX_CR,
-        tx ? SYS_CMD_TX_FREQ : SYS_CMD_RX_FREQ,
-        tx ? SYS_CMD_TX_IQ : SYS_CMD_RX_IQ,
-        tx ? SYS_CMD_HEADERMODE_TX : SYS_CMD_HEADERMODE_RX,
-        tx ? SYS_CMD_CRC_TX : SYS_CMD_CRC_RX,
-        tx ? SYS_CMD_PREAM_SIZE_TX : SYS_CMD_PREAM_SIZE_RX,
-        tx ? SYS_CMD_TX_LDRO : SYS_CMD_RX_LDRO,
-        tx ? SYS_CMD_TX_POWER : SYS_CMD_TX_POWER
-    };
-
-    const char *keys[] = {
-        "SF", "BW", "CR", "FREQ", "IQINV", "HEADERMODE", "CRC", "PREAMBLE", "LDRO", "POWER"
-    };
-
-    //Pokud jde o dotaz
-    if (isQuery)
+static void _GSC_Print_MultiSet(bool tx)
+{
+    for (size_t i = 0; i < sizeof(MultiSetParams) / sizeof(MultiSetParams[0]); i++)
     {
-        // Iteruj přes všechny příkazy a volej `GSC_ProcessCommand`
-        for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); i++)
-        {   
-            AT_SendStringResponse((char *)keys[i]);
-            AT_SendStringResponse(":");
-
-             // Získej hodnotu pomocí `GSC_ProcessCommand`
-            if (GSC_ProcessCommand(commands[i], (uint8_t *)"?", 1))
-            {
-                // Hodnota už je vypsána přímo v `GSC_ProcessCommand`
-            }
-            else
-            {
-                AT_SendStringResponse("ERROR");
-            }
-
-            AT_SendStringResponse("\r\n"); // Přidání nového řádku pro čitelnost
+        eATCommands cmd = tx ? MultiSetParams[i].txCmd : MultiSetParams[i].rxCmd;
+        if (cmd == SYS_CMD_NONE)
+        {
+            continue;
         }
-        return;
+
+        AT_SendStringResponse((char *)MultiSetParams[i].key);
+        AT_SendStringResponse(":");
+        // The single-parameter query prints the value with CRLF
+        if (!GSC_ProcessCommand(cmd, (uint8_t *)"?", 1))
+        {
+            AT_SendStringResponse("ERROR");
+        }
+        AT_SendStringResponse("\r\n");
     }
-
-    char *token = strtok(params, ",");
-
-    char errorMessages[256] = ""; // Pole pro chybové zprávy
-    size_t errorMessagesLen = 0;
-
-    while (token != NULL)
-    {
-        char *key = token;
-        char *value_str = strchr(token, ':');
-        if (value_str != NULL)
-        {
-            *value_str = '\0'; // Ukončíme řetězec klíče
-            value_str++; // Posuneme ukazatel na hodnotu
-        }
-        else
-        {
-            break;
-        }
-
-        eATCommands cmd = SYS_CMD_NONE;
-
-        if (strcasecmp(key, "SF") == 0)
-        {
-            if(tx == true)    cmd = SYS_CMD_TX_SF;
-            else              cmd = SYS_CMD_RX_SF;
-            // Případně ověření hodnoty
-        }
-        else if (strcasecmp(key, "BW") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_TX_BW;
-            else           cmd = SYS_CMD_RX_BW;
-            // Případně ověření hodnoty
-        }
-        else if (strcasecmp(key, "CR") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_TX_CR;
-            else           cmd = SYS_CMD_RX_CR;
-            // Případně ověření hodnoty
-        }
-        else if (strcasecmp(key, "POWER") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_TX_POWER;
-            // Případně ověření hodnoty
-        }
-        else if (strcasecmp(key, "FREQ") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_TX_FREQ;
-            else           cmd = SYS_CMD_RX_FREQ;
-            // Případně ověření hodnoty
-        }
-        else if (strcasecmp(key, "IQINV") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_TX_IQ;
-            else           cmd = SYS_CMD_RX_IQ;
-        
-        }
-        else if (strcasecmp(key, "HEADERMODE") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_HEADERMODE_TX;
-            else           cmd = SYS_CMD_HEADERMODE_RX;
-
-        }
-        else if (strcasecmp(key, "CRC") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_CRC_TX;
-            else           cmd = SYS_CMD_CRC_RX;
-           
-        }
-        else if (strcasecmp(key, "PREAMBLE") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_PREAM_SIZE_TX;
-            else           cmd = SYS_CMD_PREAM_SIZE_RX;
-        }
-        else if (strcasecmp(key, "LDRO") == 0)
-        {
-            if(tx == true) cmd = SYS_CMD_TX_LDRO;
-            else           cmd = SYS_CMD_RX_LDRO;
-        }
-        else
-        {
-            AT_SendStringResponse("ERROR: Unknown parameter\r\n");
-            break;
-        }
-
-        // Předáme value_str přímo do GSC_ProcessCommand
-        if (!GSC_ProcessCommand(cmd, (uint8_t *)value_str, strlen(value_str)))
-        {   
-            if (errorMessagesLen < sizeof(errorMessages) - 1)
-            {
-                strncat(errorMessages, "Failed to set parameter: ", sizeof(errorMessages) - errorMessagesLen - 1);
-                strncat(errorMessages, key, sizeof(errorMessages) - errorMessagesLen - 1);
-                strncat(errorMessages, "; ", sizeof(errorMessages) - errorMessagesLen - 1);
-                errorMessagesLen = strlen(errorMessages);
-            }
-        }
-
-        // Další token
-        token = strtok(NULL, ",");
-    }
-
 }
 
+/**
+ * @brief Parse one KEY:value pair into the working configuration.
+ * @return true when the value is valid, otherwise an ERROR line was sent
+ */
+static bool _GSC_Parse_MultiSetParam(bool tx, const char *key, const char *value, NVMA_LoraConfig_t *cfg)
+{
+    char msg[64];
+    const multiset_param_t *param = NULL;
+    eATCommands cmd = SYS_CMD_NONE;
 
+    for (size_t i = 0; i < sizeof(MultiSetParams) / sizeof(MultiSetParams[0]); i++)
+    {
+        if (strcasecmp(key, MultiSetParams[i].key) == 0)
+        {
+            param = &MultiSetParams[i];
+            cmd = tx ? param->txCmd : param->rxCmd;
+            break;
+        }
+    }
+
+    if (param == NULL || cmd == SYS_CMD_NONE)
+    {
+        snprintf(msg, sizeof(msg), "ERROR: Unknown parameter %s\r\n", key);
+        AT_SendStringResponse(msg);
+        return false;
+    }
+
+    int32_t minValue = (int32_t)param->minValue;
+    int32_t maxValue = (int32_t)param->maxValue;
+    size_t maxLength = 10;
+    uint32_t number = 0;
+    bool valid;
+
+    GetCommandLimits(cmd, &minValue, &maxValue, &maxLength);
+
+    if (param->type == MULTISET_HEX8)
+    {
+        uint8_t byte;
+        valid = (HexStringToByteArray(value, &byte, 1) == 1);
+        number = byte;
+    }
+    else
+    {
+        valid = (AT_ParseUint32((const uint8_t *)value, &number, maxLength) != 0);
+    }
+
+    if (!valid)
+    {
+        snprintf(msg, sizeof(msg), "ERROR: Invalid %s value\r\n", param->key);
+        AT_SendStringResponse(msg);
+        return false;
+    }
+
+    if (number < (uint32_t)minValue || number > (uint32_t)maxValue)
+    {
+        snprintf(msg, sizeof(msg), "ERROR: %s value out of limit\r\n", param->key);
+        AT_SendStringResponse(msg);
+        return false;
+    }
+
+    uint8_t *field = (uint8_t *)cfg + param->offset;
+    switch (param->type)
+    {
+        case MULTISET_U32:
+        {
+            uint32_t v = number;
+            memcpy(field, &v, sizeof(v));
+            break;
+        }
+        case MULTISET_U16:
+        {
+            uint16_t v = (uint16_t)number;
+            memcpy(field, &v, sizeof(v));
+            break;
+        }
+        default:
+            *field = (uint8_t)number;
+            break;
+    }
+    return true;
+}
+
+/**
+ * @brief AT+LR_TX_SET / AT+LR_RX_SET=KEY:value,... - any subset of parameters.
+ *        All values are checked first; on any error nothing changes. A valid
+ *        command is stored with one write and needs one RX reconfiguration.
+ *
+ * @param rxChanged set to true when the RX configuration changed
+ * @return true on success (caller sends one OK), false after an ERROR line
+ */
+static bool _GSC_Handle_MultiSet(bool tx, char *params, bool *rxChanged)
+{
+    NVMA_LoraConfig_t current;
+    NVMA_LoraConfig_t next;
+
+    if (params[0] == '\0')
+    {
+        AT_SendStringResponse("ERROR: No parameters\r\n");
+        return false;
+    }
+
+    NVMA_Get_LR_Config(tx, &current);
+    next = current;
+
+    // Split by hand: strtok() would silently skip empty items such as "SF:9,,BW:7"
+    char *token = params;
+    while (token != NULL)
+    {
+        char *separator = strchr(token, ',');
+        if (separator != NULL)
+        {
+            *separator = '\0';
+        }
+
+        char *value = strchr(token, ':');
+        if (value == NULL || value == token || value[1] == '\0')
+        {
+            AT_SendStringResponse("ERROR: Invalid parameter format, use KEY:value\r\n");
+            return false;
+        }
+        *value++ = '\0';
+
+        if (!_GSC_Parse_MultiSetParam(tx, token, value, &next))
+        {
+            return false;
+        }
+        token = (separator != NULL) ? separator + 1 : NULL;
+    }
+
+    if (memcmp(&next, &current, sizeof(next)) != 0)
+    {
+        NVMA_Set_LR_Config(tx, &next);
+        if (!tx)
+        {
+            *rxChanged = true;
+        }
+    }
+    return true;
+}
 
 
 /**
@@ -573,9 +628,22 @@ static bool GetCommandLimits(eATCommands cmd, int32_t *minValue, int32_t *maxVal
 static uint8_t HexStringToByteArray(const char *hexStr, uint8_t *byteArray, size_t byteArraySize)
 {
     size_t hexStrLen = strlen(hexStr);
-    if (hexStrLen % 2 != 0 || hexStrLen / 2 > byteArraySize)
+    if (byteArraySize > NVMA_MAX_PACKET_SIZE)
+    {
+        byteArraySize = NVMA_MAX_PACKET_SIZE;   // the result must fit into uint8_t
+    }
+    if (hexStrLen == 0 || hexStrLen % 2 != 0 || hexStrLen / 2 > byteArraySize)
     {
         return 0;
+    }
+
+    // Check every digit before writing: byteArray may share memory with hexStr
+    for (size_t i = 0; i < hexStrLen; i++)
+    {
+        if (!isxdigit((unsigned char)hexStr[i]))
+        {
+            return 0;
+        }
     }
 
     for (size_t i = 0; i < hexStrLen; i += 2)
@@ -623,7 +691,7 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
     UNUSED(size);
     char response[RESPONSE_BUFF_SIZE];
     uint16_t response_size = 0;
-    bool isQuery = (data[0] == '?');
+    bool isQuery = (data[0] == '?' && data[1] == '\0');
     bool hasResponse = false;
     bool commandHandled = true;
     bool constrained = false;
@@ -631,6 +699,19 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
     bool reconfigure_rx = false;
 
     int32_t minValue, maxValue;
+
+    // Unreadable stored configuration: allow only queries and commands that
+    // neither transmit nor change settings, until AT+FACTORY_RST. Transmit
+    // commands take any data, "?" included, so they are refused outright.
+    bool transmits = (cmd == SYS_CMD_RF_TX_HEX || cmd == SYS_CMD_RF_TX_TXT ||
+                      cmd == SYS_CMD_RF_TX_LBT || cmd == SYS_CMD_RF_TX_NVM_ONCE);
+    bool readOnlySafe = (isQuery && !transmits) ||
+                        cmd == SYS_CMD_RF_GET_TOA || cmd == SYS_CMD_RF_GET_TSYM || cmd == SYS_CMD_RF_CAD;
+    if (!readOnlySafe && NVMA_IsReadOnly())
+    {
+        AT_SendStringResponse("ERROR: Stored configuration unreadable, use AT+FACTORY_RST\r\n");
+        return false;
+    }
 
     switch (cmd)
     {   
@@ -1340,7 +1421,7 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
 
         case SYS_CMD_RF_TX_HEX:
         {   
-            uint8_t packet[256];
+            uint8_t packet[NVMA_MAX_PACKET_SIZE];
             uint8_t packetSize;
             packetSize = HexStringToByteArray((char *)data, packet, sizeof(packet));
             if (packetSize == 0)
@@ -1350,17 +1431,20 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
                 break;
             }
             StopPeriodicTx(); // Stop periodic TX if running
-            _GSC_Handle_TX(packet, packetSize);
+            if (!_GSC_Handle_TX(packet, packetSize, pdMS_TO_TICKS(500)))
+            {
+                AT_SendStringResponse("ERROR: RF task busy\r\n");
+                commandHandled = false;
+            }
             break;
         }
 
         case SYS_CMD_RF_TX_TXT:
         {
-            StopPeriodicTx(); // Stop periodic TX if running
-            uint8_t packet[256];
+            uint8_t packet[NVMA_MAX_PACKET_SIZE];
             size_t packetSize = strlen((char *)data);
             
-            if (packetSize == 0 || packetSize >= sizeof(packet))
+            if (packetSize == 0 || packetSize > sizeof(packet))
             {
                 AT_SendStringResponse("ERROR: Invalid text data\r\n");
                 commandHandled = false;
@@ -1369,14 +1453,18 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
 
             StopPeriodicTx(); // Stop periodic TX if running
             memcpy(packet, data, packetSize);
-            _GSC_Handle_TX(packet, packetSize);
+            if (!_GSC_Handle_TX(packet, (uint8_t)packetSize, pdMS_TO_TICKS(500)))
+            {
+                AT_SendStringResponse("ERROR: RF task busy\r\n");
+                commandHandled = false;
+            }
             break;
         }
 
         case SYS_CMD_RF_TX_LBT:
+            // The handler sends its own ERROR line
             if (_GSC_Handle_TX_LBT(data) == false)
             {
-                AT_SendStringResponse("ERROR: Invalid RF_TX_LBT value\r\n");
                 commandHandled = false;
             }
             break;
@@ -1398,43 +1486,29 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
 
         case SYS_CMD_RF_TX_NVM_ONCE:
         {
-            StopPeriodicTx(); // Stop periodic TX if running
-            uint8_t tx;
-
-            if (!GetCommandLimits(cmd, &minValue, &maxValue, &maxLength))
-            {
-                AT_SendStringResponse("ERROR: Command not found\r\n");
-                commandHandled = false;
-                break;
-            }
-            StopPeriodicTx(); // Stop periodic TX if running
-
-            // Transmit saved NVM packet once
-            if (!AT_ParseUint8(data, &tx,maxLength))
+            // Documented form is AT+RF_TX_SAVED, older hosts send AT+RF_TX_SAVED=1
+            if (data[0] != '\0' && strcmp((char *)data, "1") != 0)
             {
                 AT_SendStringResponse("ERROR: Invalid TX_NVM_ONCE value\r\n");
                 commandHandled = false;
                 break;
             }
-            else
-            {   
-                if(tx == 1)
-                {
-                    uint8_t packet[256];
-                    uint16_t packetSize;
-                    NVMA_Get_LR_Saved_Pckt_Size(&packetSize);
-                    NVMA_Get_LR_TX_RF_PCKT(packet,packetSize);
-                    _GSC_Handle_TX(packet, packetSize);
-                }
-                else 
-                {
-                    AT_SendStringResponse("ERROR: Invalid TX_NVM_ONCE value\r\n");
-                    commandHandled = false;
-                    break;
-                }
-                
+
+            uint8_t packet[NVMA_MAX_PACKET_SIZE];
+            uint16_t packetSize = NVMA_Get_LR_Saved_Packet(packet, sizeof(packet));
+            if (packetSize == 0)
+            {
+                AT_SendStringResponse("ERROR: No packet saved\r\n");
+                commandHandled = false;
+                break;
             }
 
+            StopPeriodicTx(); // Stop periodic TX if running
+            if (!_GSC_Handle_TX(packet, (uint8_t)packetSize, pdMS_TO_TICKS(500)))
+            {
+                AT_SendStringResponse("ERROR: RF task busy\r\n");
+                commandHandled = false;
+            }
             break;
         }
 
@@ -1498,7 +1572,10 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
                 {
                     if (value == 1)
                     {
-                        StartPeriodicTx();
+                        if (!StartPeriodicTx())
+                        {
+                            commandHandled = false;
+                        }
                     }
                     else
                     {
@@ -1519,17 +1596,15 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
         {   
             if (isQuery)
             {      
-                uint16_t pcktSize;
-                uint8_t packet[256];
-                char hexString[513]; // 256 bytes * 2 + 1 null terminator
+                uint8_t packet[NVMA_MAX_PACKET_SIZE];
+                char hexString[2 * NVMA_MAX_PACKET_SIZE + 1];
                 char outputBuffer[560]; // hexString + size info + TOA
                 
-                NVMA_Get_LR_Saved_Pckt_Size(&pcktSize);
+                uint16_t pcktSize = NVMA_Get_LR_Saved_Packet(packet, sizeof(packet));
                 
-                if (pcktSize > 0 && pcktSize <= 256)
+                if (pcktSize > 0)
                 {
                     uint32_t toa_ms = ru_calculate_toa_ms((uint8_t)pcktSize);
-                    NVMA_Get_LR_TX_RF_PCKT(packet, pcktSize);
                     ByteArrayToHexString(packet, pcktSize, hexString, sizeof(hexString));
                     snprintf(outputBuffer, sizeof(outputBuffer), "packet:%s, size:%u B, TOA:%lu ms, ", hexString, pcktSize, (unsigned long)toa_ms);
                     AT_SendStringResponse(outputBuffer);
@@ -1543,8 +1618,8 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
             }
             else
             {
-                // Save packet to NVM
-                uint8_t packet[256];
+                // Save packet to NVM: length and data in one write
+                uint8_t packet[NVMA_MAX_PACKET_SIZE];
                 uint8_t packetSize;
                 packetSize = HexStringToByteArray((char *)data, packet, sizeof(packet));
                 if (packetSize == 0)
@@ -1553,8 +1628,11 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
                     commandHandled = false;
                     break;
                 }
-                NVMA_Set_LR_Pckt_Size(packetSize);
-                NVMA_Set_LR_TX_RF_PCKT(packet,packetSize);
+                if (!NVMA_Set_LR_Saved_Packet(packet, packetSize))
+                {
+                    AT_SendStringResponse("ERROR: Packet not saved\r\n");
+                    commandHandled = false;
+                }
 
             }
             break;
@@ -1596,29 +1674,34 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
 
         case SYS_CMD_RF_PERIOD_STATUS:
         {
-            AT_SendStringResponse("TODO\r\n");
-            commandHandled = false;
+            // <active 0|1>,<period_ms>
+            if (!isQuery)
+            {
+                AT_SendStringResponse("ERROR: Use AT+RF_TX_PERIOD_STATUS?\r\n");
+                commandHandled = false;
+                break;
+            }
+
+            uint32_t period;
+            bool active = (periodicTxTimer != NULL) && (pvTimerGetTimerID(periodicTxTimer) != NULL);
+            NVMA_Get_LR_TX_Period_TX(&period);
+            snprintf(response, sizeof(response), "%u,%lu\r\n", active ? 1u : 0u, (unsigned long)period);
+            hasResponse = true;
             break;
-            // Get periodic TX status
-            // if (isQuery)
-            // {
-            //     NVMA_Set_LR_TX_Period_TX(&status);
-            //     AT_FormatUint8Response(status, (uint8_t *)response, &response_size);
-            //     hasResponse = true;
-            // }
         }
 
         case SYS_CMD_TX_COMPLETE_SET:
-        {
-            // Set TX complete callback
-            ProcessRFMultiSetCommand(true, (char *)data);
-            break;
-        }
-
         case SYS_CMD_RX_COMPLETE_SET:
         {
-            // Set RX complete callback
-            ProcessRFMultiSetCommand(false, (char *)data);
+            bool tx = (cmd == SYS_CMD_TX_COMPLETE_SET);
+            if (isQuery)
+            {
+                _GSC_Print_MultiSet(tx);    // followed by OK as before
+            }
+            else if (!_GSC_Handle_MultiSet(tx, (char *)data, &reconfigure_rx))
+            {
+                commandHandled = false;
+            }
             break;
         }
 
@@ -1847,6 +1930,14 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
         }
     }
 
+    // Request the RX restart before answering, so OK means the radio uses it
+    if (reconfigure_rx && commandHandled && !_GSC_RequestRxReconfig())
+    {
+        AT_SendStringResponse("ERROR: RF task busy, setting stored but RX not reconfigured\r\n");
+        commandHandled = false;
+        hasResponse = false;
+    }
+
     if (hasResponse)
     {
         AT_SendStringResponse(response);
@@ -1863,12 +1954,6 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
         }
     }
 
-    if(reconfigure_rx == true)
-    {
-        RxReconfigTimerCallback(NULL);
-        // Spustí/restartuje timer pro RX rekonfiguraci
-        //TriggerRxReconfig();
-    }
     return commandHandled;
 }
   
@@ -1880,9 +1965,9 @@ bool GSC_ProcessCommand(eATCommands cmd, uint8_t *data, uint16_t size)
  * @return true 
  * @return false 
  */
-static void _GSC_Handle_TX(uint8_t *data, uint8_t size)
+static bool _GSC_Handle_TX(uint8_t *data, uint8_t size, TickType_t queueTimeout)
 {
-    _GSC_Queue_TX(CMD_RF_SEND_DATA_NOW, data, size, 0, false);
+    return _GSC_Queue_TX(CMD_RF_SEND_DATA_NOW, data, size, 0, false, queueTimeout);
 }
 
 /**
@@ -1890,7 +1975,7 @@ static void _GSC_Handle_TX(uint8_t *data, uint8_t size)
  *
  * @param data parametry prikazu, oddelovace se prepisou na '\0'
  * @return true paket predan RF tasku
- * @return false neplatne parametry
+ * @return false chyba, ERROR radek uz byl odeslan
  */
 static bool _GSC_Handle_TX_LBT(uint8_t *data)
 {
@@ -1904,7 +1989,7 @@ static bool _GSC_Handle_TX_LBT(uint8_t *data)
 
     if (hexStr == NULL || !GetCommandLimits(SYS_CMD_RF_TX_LBT, NULL, &maxValue, &maxLength))
     {
-        return false;
+        goto invalid;
     }
 
     *forceStr++ = '\0';
@@ -1912,24 +1997,33 @@ static bool _GSC_Handle_TX_LBT(uint8_t *data)
 
     if (AT_ParseUint32(data, &maxDelayMs, maxLength) == 0 || maxDelayMs > (uint32_t)maxValue)
     {
-        return false;
+        goto invalid;
     }
 
     if (!ParseBoolValue(forceStr, &force))
     {
-        return false;
+        goto invalid;
     }
 
     // Dekodovani na miste - GSC_ProcessCommand ma velky ramec a dalsi 256B buffer by ohrozil stack tasku
     packetSize = HexStringToByteArray(hexStr, (uint8_t *)hexStr, UINT8_MAX);
     if (packetSize == 0)
     {
-        return false;
+        goto invalid;
     }
 
     StopPeriodicTx(); // Stop periodic TX if running
-    _GSC_Queue_TX(CMD_RF_SEND_DATA_LBT, (uint8_t *)hexStr, packetSize, maxDelayMs, force == 1);
+    if (!_GSC_Queue_TX(CMD_RF_SEND_DATA_LBT, (uint8_t *)hexStr, packetSize, maxDelayMs, force == 1,
+                       pdMS_TO_TICKS(500)))
+    {
+        AT_SendStringResponse("ERROR: RF task busy\r\n");
+        return false;
+    }
     return true;
+
+invalid:
+    AT_SendStringResponse("ERROR: Invalid RF_TX_LBT value\r\n");
+    return false;
 }
 
 /**
@@ -1940,36 +2034,44 @@ static bool _GSC_Handle_TX_LBT(uint8_t *data)
  * @param size
  * @param maxDelayMs LBT: max. odlozeni TX
  * @param force      LBT: po deadlinu odeslat i do obsazeneho kanalu
+ * @param queueTimeout max. cekani na misto ve fronte RF tasku
+ * @return true paket predan RF tasku, ten posle prave jeden vysledek
+ * @return false nedostatek pameti nebo plna fronta, paket se neodesle
  */
-static void _GSC_Queue_TX(uint32_t cmd, uint8_t *data, uint8_t size, uint32_t maxDelayMs, bool force)
+static bool _GSC_Queue_TX(uint32_t cmd, uint8_t *data, uint8_t size, uint32_t maxDelayMs, bool force,
+                          TickType_t queueTimeout)
 {
     dataQueue_t     txm;
     packet_info_t	*tx_pkt;
     uint8_t         *tx_raw_data;
 
-    tx_raw_data =  pvPortMalloc(size);
-    if (tx_raw_data == NULL)
+    tx_raw_data = pvPortMalloc(size);
+    tx_pkt = pvPortMalloc(sizeof(packet_info_t));
+    if (tx_raw_data == NULL || tx_pkt == NULL)
     {
-        _exit(313513);
+        vPortFree(tx_raw_data);
+        vPortFree(tx_pkt);
+        return false;
     }
 
     memcpy(tx_raw_data, data, size);
-
-    tx_pkt = pvPortMalloc(sizeof(packet_info_t));
-    if (tx_pkt == NULL)
-    {
-        _exit(314687);
-    }
-    
+    memset(tx_pkt, 0, sizeof(*tx_pkt));
     tx_pkt->packet = tx_raw_data;
     tx_pkt->size = size;
     
+    memset(&txm, 0, sizeof(txm));
     txm.ptr = tx_pkt;
     txm.cmd = cmd;
     txm.data = maxDelayMs;
     txm.tmp_bool = force;
 
-    RT_SendDataToRFTask(&txm, portMAX_DELAY);
+    if (!RT_SendDataToRFTask(&txm, queueTimeout))
+    {
+        vPortFree(tx_raw_data);
+        vPortFree(tx_pkt);
+        return false;
+    }
+    return true;
 }
 
 /**
@@ -1989,17 +2091,19 @@ static bool _GSC_Handle_RX_TO_UART(uint8_t *data, uint8_t size)
     txm.cmd = CMD_RF_RADIO_RX_TO_UART;
 
     uint8_t value;
-    if (ParseBoolValue((char*)data, &value))
-    {
-        txm.data = value;
-        NVMA_Set_RX_To_UART(value);
-    }
-    else
+    if (!ParseBoolValue((char*)data, &value))
     {
         return false;
     }
+    txm.data = value;
 
-    RT_SendDataToRFTask(&txm, portMAX_DELAY);
+    // Apply first, store only what the radio really uses. Bounded: the RF
+    // task may itself wait for space in the main queue.
+    if (!RT_SendDataToRFTask(&txm, pdMS_TO_TICKS(500)))
+    {
+        return false;
+    }
+    NVMA_Set_RX_To_UART(value);
     return true;
 }
 

@@ -19,6 +19,8 @@
 #define HW_BOARD_VERSION_STRING "v2.0 nRF54L05"
 /* Board rev 2 has no AUX pins wired: the AUX commands are not built at all. */
 #define HW_HAS_AUX_PINS 0
+/* Board rev 2 has no green heartbeat LED (only red and blue are fitted). */
+#define HW_HAS_GREEN_LED 0
 
 #define HW_LED_AT_RX_ON() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_SET)
 #define HW_LED_AT_RX_OFF() HAL_GPIO_WritePin(&platform_led_red, 1, GPIO_PIN_RESET)
@@ -28,7 +30,6 @@
 #define HW_LED_STARTUP_BLINK() platform_startup_blink()
 #define HW_LED_INIT() do \
 { \
-    HAL_GPIO_WritePin(&platform_led_green, 1, GPIO_PIN_RESET); \
     HW_LED_AT_RX_OFF(); \
     HW_LED_RF_EVENT_OFF(); \
 } while (0)

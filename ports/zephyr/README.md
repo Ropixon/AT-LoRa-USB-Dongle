@@ -62,7 +62,7 @@ nízkofrekvenčního taktu je interní RC, protože P1.00/P1.01 používá AT UA
 |---|---|---|
 | TX / RX | P1.00 / P1.01 | `uart20`, AT, výchozí 230400 baud, 8N1, bez HW flow control |
 | TXD_LOG / RX_LOG | P0.00 / P0.01 | `uart30`, diagnostika, 115200 baud, 8N1 |
-| LED_B / LED_G / LED_R | P1.04 / P1.05 / P1.06 | LED z Devicetree; LED_G není osazená |
+| LED_B / LED_R | P1.04 / P1.06 | LED z Devicetree; P1.05 (LED_G na STM32 desce) není osazená ani použitá |
 | SX1262_DIO1 | P1.07 | Hrana do aktivní úrovně, oznámení RF tasku |
 | SX1262_RESET | P2.00 | Aktivní LOW |
 | SX1262_SCK | P2.01 | `spi00`, mode 0, 4 MHz |
@@ -89,7 +89,20 @@ dalším probuzením.
 Revize 2 má osazené jen dvě LED: červená značí příjem AT příkazu, modrá
 vysílání nebo příjem LoRa. Zelená s heartbeatem STM32 desky chybí. Po startu
 proto modrá třikrát blikne, jakmile se úspěšně inicializuje rádio; pokud
-neblikne, rádio nebo firmware nenaběhly.
+neblikne, rádio nebo firmware nenaběhly. Časovač zelené LED se pro tuto desku
+nevytváří (`HW_HAS_GREEN_LED 0`).
+
+### Napájení a hodiny
+
+Mezi DCC a DECD je osazená tlumivka L1 (4,7 µH), proto DTS desky přepíná
+VREGMAIN po startu z LDO na DC/DC, jak Nordic vyžaduje pro provoz.
+
+32MHz krystal X1 není osazený a firmware z něj neběží. CPU a periferie běží
+z interního HFINT, LFCLK z LFRC. Kalibrace LFRC je vypnutá
+(`CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION=n`), protože si pro ni Zephyr
+spouští HFXO. Interní rádio nRF se nepoužívá. Přesnost AT UARTu proto závisí
+jen na HFINT; při 230400 baud zatím testy prošly, dlouhodobě je vhodné ověřit
+i chování za nízké a vysoké teploty.
 
 ### Potvrzené zapojení rádia a zbývající podklady
 
@@ -139,10 +152,34 @@ Příkazy lze ukončit CR/LF; zůstává také podpora příkazů ukončených n
 linky. UART callbacky pouze sbírají data. Parser běží v `SerialWorker` a
 aplikační RF handlery nadále v Main tasku.
 
-Příkaz s CR/LF se předá ihned po příjmu DMA bloku. U příkazu bez ukončení
-se uplatní 1ms RX timeout DMA a 2ms nečinnost pracovníka; původní STM32
-UART IDLE odpovídalo přibližně délce jednoho znaku (43 µs při 230400 baud).
-To je odchylka transportního časování; pro spolehlivé rámování používat CRLF.
+Příkaz s CR/LF se předá ihned po přijetí jeho konce. Příkaz bez ukončení se
+předá až po tichu na lince: 2 ms plus tři znaky při nastavené rychlosti. Když
+DMA ohlásí plný 256B blok, linka tím ještě neutichla, a pracovník proto čeká
+navíc dobu přenosu celého dalšího bloku. Dlouhý příkaz (např. 255 B v HEX) se
+tak nikdy nevykoná po částech. Původní STM32 UART IDLE odpovídalo přibližně
+délce jednoho znaku; pro spolehlivé rámování používat CRLF.
+
+Ztráta přijatých bajtů (plný kruhový buffer, chybějící DMA blok, zastavený
+příjem) se váže na místo v proudu dat. Řádky přijaté celé před ní se
+vykonají; poškozený řádek se zahodí až po jeho CR/LF nebo po tichu na lince
+a nevykoná se ani zčásti. Při chybě linky (framing error, overrun) se data,
+která ovladač ohlásí po `UART_RX_STOPPED`, zahodí, protože chyba může ležet
+uvnitř nich. Více ztrát se eviduje zvlášť
+(fronta 8 míst); když se fronta zaplní, zahodí se vše až po nejnovější ztrátu.
+
+Odpovědi se ukládají do 4KiB kruhového bufferu a odesílají asynchronně přes
+DMA po nejvýš 256 B. Zápis tedy neblokuje úlohu po dobu přenosu, ani u
+`AT+HELP` při 9600 baud. Odpověď složená z více zápisů (`AT+IDENTIFY`,
+`AT+HELP`, `AT+LR_TX_SET?`, odpovědi Main tasku) se nejdřív sestaví a do
+bufferu vloží celá, nebo vůbec: na zámek a volné místo čeká nejvýš 1 s, pak se
+zahodí celá a počet zahozených bajtů se zapíše do logu. Host tak nedostane
+useknutý řádek bez CRLF a odpovědi se nepromíchají. Výjimkou je selhání
+spuštění DMA přenosu, kdy se zahodí jeho část (nejvýš 256 B) a pokračuje se
+další. Zahozený může být i asynchronní řádek (`+TX:DONE`, `+RX:`), host proto
+má mít vlastní timeout. Před restartem (`AT+SYS_RESTART`, `AT+FACTORY_RST`,
+`AT+UART_BAUD=`) firmware čeká, až se odešle buffer i běžící přenos; limit
+odpovídá množství dat při aktuální rychlosti plus 100 ms (plný buffer při
+9600 baud asi 4,4 s) a watchdog se mezitím krmí.
 
 Zachované asynchronní řádky zahrnují `+RX:`, `+TX:DONE`, `+TX:BUSY`,
 `+CAD:FREE`, `+CAD:BUSY`, `+CAD:ERROR` a `+RADIO:ERROR`, včetně CRLF.
@@ -168,8 +205,9 @@ Výchozí konfigurace i factory reset zapisují celý nový záznam.
 NVS oddíl zabírá `0x79000` až `0x7CFFF`, tedy 16 KiB. Obraz aplikace má
 prostor `0x00000` až `0x78FFF`. Inicializace a případný první zápis NVMA
 proběhnou před spuštěním obou aplikačních úloh, aby RF task vždy načetl
-platné hodnoty. Potom se spustí watchdog s limitem 2500 ms; krmení zůstává
-v Main tasku až po úspěšném heartbeat RF tasku. Konfigurace STM32 EEPROM
+platné hodnoty. Potom se spustí watchdog s limitem 2500 ms. Heartbeat běží
+každou sekundu: Main task po jeho přijetí požádá RF task o odpověď a watchdog
+nakrmí až po ní. Ztracená zpráva v plné frontě tak vynechá jen jeden cyklus. Konfigurace STM32 EEPROM
 se na nový čip automaticky nemigruje.
 
 Rozložení určuje DTS desky; `sysbuild.conf` proto vypíná Partition Manager,
@@ -177,9 +215,21 @@ který by jinak NVS přesunul na `0x77000` a zvětšil na 24 KiB. Tabulka pamět
 při buildu ukazuje oblast jako řádek `EEPROM`. Jde jen o zobrazení, obsazení
 je vždy 0 %; firmware k datům přistupuje přes `storage_partition`.
 
-Chyba připojení nebo načtení NVS zastaví start a zapíše diagnostiku na LOG
-UART. Selhání zápisu za běhu vede k fatální chybě; původní veřejné settery
-vracejí `void`, proto port nesmí potvrdit neuložené nastavení odpovědí `OK`.
+Když nejde NVS připojit nebo záznam přečíst (poškozený obsah, neznámá verze),
+start se nezastaví. Dongle poběží na výchozích hodnotách v režimu jen pro
+čtení a uložený záznam nepřepíše. AT odpovídá na dotazy, RX funguje; změny
+nastavení a vysílání odmítne hláškou
+`ERROR: Stored configuration unreadable, use AT+FACTORY_RST`. Až
+`AT+FACTORY_RST` zapíše nový záznam s výchozími hodnotami. Pokud nejde NVS
+vůbec připojit (poškozený oddíl nebo paměť), `AT+FACTORY_RST` selže také a
+dongle zůstane jen pro čtení; pomůže až nové nahrání s mazáním oddílu.
+Diagnostika jde na LOG UART. Existuje jen verze záznamu 1, migrace zatím není
+potřeba.
+
+Selhání zápisu za běhu vede k fatální chybě; původní veřejné settery vracejí
+`void`, proto port nesmí potvrdit neuložené nastavení odpovědí `OK`. Celá TX
+nebo RX konfigurace z `AT+LR_TX_SET` / `AT+LR_RX_SET` a uložený paket (délka
+i data) se zapisují jedním NVS záznamem.
 
 Výchozí RF hodnoty vycházejí z `NVMA.h`: SF9, BW index 7 (125 kHz), CR45,
 TX výkon 22 dBm, normální IQ v obou směrech, explicitní hlavička, CRC zapnuté,
@@ -287,29 +337,24 @@ paměti odstraní také NVS konfiguraci.
 
 | Kontrola | Výsledek |
 |---|---|
-| STM32 build `868-xtal-v1-debug`, `build/stm32-port-check` | PASS; RAM 19432 B, flash 118896 B |
-| STM32 build `915-tcxo-v0-debug`, `build/stm32-v0-port-check` | PASS; RAM 19432 B, flash 118740 B |
-| nRF54L05 `868_XTAL`, `build/nrf54l05-868-xtal` | PASS; flash 142880 B, RAM 58112 B |
-| nRF54L05 `868_TCXO`, `build/nrf54l05-868-tcxo` | PASS; flash 142864 B, RAM 58112 B |
-| nRF54L05 `915_XTAL`, `build/nrf54l05-915-xtal` | PASS; flash 142880 B, RAM 58112 B |
-| nRF54L05 `915_TCXO`, `build/nrf54l05-915-tcxo` | PASS; flash 142864 B, RAM 58112 B |
-| Sestavení bez `-DHW_VARIANT`, `build/nrf54l05-check` | PASS; výchozí `915_TCXO`, 923300000 Hz, TCXO 1,8 V |
-| `west build -d build/nrf54l05-868-tcxo` z kořene FW | PASS |
-| Výsledné Devicetree všech čtyř variant | PASS; odpovídající frekvence, XTAL/TCXO, TCXO 1,8 V / 5 ms, interní DIO2 a RF_SW P2.08 |
+| STM32 build `868-xtal-v1-debug` (čistá složka) | PASS; RAM 19432 B, flash 123512 B, bez varování |
+| STM32 build `915-tcxo-v0-debug` (čistá složka) | PASS; RAM 19432 B, flash 123356 B, bez varování |
+| nRF54L05 všechny čtyři `HW_VARIANT` (čistý build) | PASS; flash 144504 B, RAM 66184 B, bez varování |
+| Výsledné Devicetree všech čtyř variant | PASS; 869525000 / 923300000 Hz, XTAL / TCXO 1,8 V, VREGMAIN DC/DC |
+| Kalibrace LFRC | PASS v `.config`; `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION` není nastaveno |
 | Neplatná volba `HW_VARIANT` | PASS; konfigurace ji odmítne s konkrétní chybou |
 | Hranice aplikačního obrazu vůči NVS | PASS; `CONFIG_USE_DT_CODE_PARTITION=y`, `CONFIG_FLASH_LOAD_SIZE=0x79000` |
-| [Regresní test AT parseru](tests/at/README.md) | Zdroje přeloženy s `-Wall -Wextra -Werror`; NEVYKONÁNO, není dostupný nativní C překladač |
-| [8 testů RTOS nad Zephyrem](tests/rtos/README.md) | QEMU ELF se sestavil; NEVYKONÁNO, `QEMU-NOTFOUND` |
-| Flash a start nové desky | NESPŮŠTĚNO |
-| AT přes CH343P a stávající host driver | NESPŮŠTĚNO |
-| Chybný AT příkaz a validace RF parametrů na desce | NESPŮŠTĚNO |
-| TX/RX s existujícím RopixNet zařízením, CAD a LBT | NESPŮŠTĚNO |
-| Obnova nastavení po restartu a výpadku napájení | NESPŮŠTĚNO |
-| USB hotplug, DTR/RTS a opětovné připojení | NESPŮŠTĚNO |
+| [Regresní test AT parseru](tests/at/README.md) | NEVYKONÁNO, není dostupný nativní C překladač |
+| [8 testů RTOS nad Zephyrem](tests/rtos/README.md) | NEVYKONÁNO, `QEMU-NOTFOUND` |
+| Flash a start desky rev 2 (build z 20. 12. 2026) | PASS; J-Link, modrá LED 3× po startu |
+| AT přes CH343P | PASS; `AT+IDENTIFY`, `AT+CAPS` bez `AUX`, AUX příkazy `ERROR - Unknown command` |
+| TX/RX se STM32 donglem v0.0, CAD a LBT (build z 20. 12. 2026) | PASS; `rf_range_test.py` 32/32 oběma směry, LBT 14/14 |
+| Úpravy z revizí 21. 12. 2026 (UART, TX_DONE, obnova rádia, LBT, DC/DC, NVS) na desce | NESPUŠTĚNO |
+| Obnova nastavení po restartu a výpadku napájení | NESPUŠTĚNO |
+| USB hotplug, DTR/RTS a opětovné připojení | NESPUŠTĚNO |
 
-Při závěrečné kontrole nebyl dostupný žádný sériový COM port. Nebylo
-provedeno flashování, připojení debuggeru, RF vysílání ani změna HW nastavení.
-Výsledky sestavení nepředstavují vykonání regresních testů ani ověření na desce.
+Výsledky sestavení nepředstavují vykonání regresních testů. Řádky PASS na
+desce platí pro uvedený build, ne pro pozdější úpravy.
 
 Plán ověření po potvrzení schématu a zpřístupnění HW:
 
@@ -347,7 +392,8 @@ jde o vnitřní kontext s ukazateli, nikoli formát paketu; vyžaduje správné
 zarovnání pro nativní API. Jména souborů a veřejných aplikačních funkcí se
 nemění. Členy zpráv a identifikátory se přesunuly z `main.h` do společné
 `app_common.h`, aby nezávisely na STM32 hlavičkách.
-Zapojení rádiové části potvrzuje dodaný výřez schématu, neproběhlo však
-měření na desce. XTAL/TCXO se volí sestavením podle osazené varianty;
-klidová polarita LED nadále čeká na další podklady. Žádné tvrzení o
-úspěšném TX/RX nebo obnově konfigurace na nové desce zatím z portu nevyplývá.
+Zapojení rádiové části potvrzuje dodaný výřez schématu; elektrické průběhy se
+neměřily. XTAL/TCXO se volí sestavením podle osazené varianty; klidová
+polarita LED nadále čeká na měření. TX/RX se STM32 donglem prošly na desce
+s buildem z 20. 12. 2026 (viz tabulka výše). Pozdější úpravy, obnova
+konfigurace po restartu a výpadek napájení na desce ověřené nejsou.

@@ -9,6 +9,7 @@
 #include "RF_Task.h"
 #include "radio_user.h"
 #include "Main_task.h"
+#include <string.h>
 
 
 extern osMessageQueueId_t queueRadioHandle;
@@ -18,20 +19,8 @@ void radio_task_on(radio_context_t *ctx,dataQueue_t *rxd);
 void (*radio_states[2])(radio_context_t *ctx, dataQueue_t *rxd) = {radio_task_off, radio_task_on};
 
 
-/**
- * @brief 
- * 
- * @param timer 
- */
-static void _RF_HeartBeat_Callback(TimerHandle_t timer)
-{	
-	UNUSED(timer);
-	dataQueue_t txm;
-	txm.ptr = NULL;
-
-	txm.cmd = CMD_RF_RADIO_HB;	//TODO nepouzvame
-	RT_SendDataToRFTask(&txm, portMAX_DELAY);
-}
+#define RF_RECOVERY_ATTEMPTS		3
+#define RF_RESET_REPORT_DELAY_MS	100
 
 /**
  * @brief Nahlasi uzivateli, ze radio je mimo provoz (+RADIO:ERROR).
@@ -40,7 +29,7 @@ static void _RF_HeartBeat_Callback(TimerHandle_t timer)
 static void _RF_ReportRadioError(void)
 {
 	dataQueue_t sd;
-	sd.ptr = NULL;
+	memset(&sd, 0, sizeof(sd));
 	sd.cmd = CMD_MAIN_RF_RADIO_ERROR;
 	MT_SendDataToMainTask(&sd, portMAX_DELAY);
 }
@@ -64,29 +53,67 @@ static bool _RF_InitRadio(radio_context_t *ctx)
 	return ctx->radio_ok;
 }
 
+/**
+ * @brief Operace s SX1262 selhala. Cekajici pozadavky dostanou vysledek,
+ *        host +RADIO:ERROR a radio se znovu inicializuje. Kdyz to nepomuze
+ *        a radio od startu uz fungovalo, restartuje se MCU (obnovi i SPI).
+ *        Kdyz radio nefungovalo ani po startu, dalsi restart by jen opakoval
+ *        totez: AT zustava dostupne a radio_ok == false.
+ */
+static void _RF_RecoverRadio(radio_context_t *ctx)
+{
+	ctx->radio_fault = false;
+	ru_radio_abort_pending(ctx);
+	_RF_ReportRadioError();
+
+	for (uint8_t attempt = 0; attempt < RF_RECOVERY_ATTEMPTS; attempt++)
+	{
+		if (ru_radioInit(ctx) && ru_radio_start_rx(ctx))
+		{
+			ctx->radio_ok = true;
+			ctx->radio_fault = false;
+			return;
+		}
+		ctx->radio_fault = false;
+	}
+
+	ctx->radio_ok = false;
+	if (ctx->radio_started)
+	{
+		osDelay(RF_RESET_REPORT_DELAY_MS);	// at +RADIO:ERROR stihne odejit
+		NVIC_SystemReset();
+	}
+}
+
 static void _RF_EventLed_Callback(TimerHandle_t timer)
 {
 	UNUSED(timer);
 	HW_LED_RF_EVENT_OFF();
 }
 
-static void _RF_Lbt_Callback(TimerHandle_t timer)
-{
-	UNUSED(timer);
-	dataQueue_t txm;
-	txm.ptr = NULL;
 
-	txm.cmd = CMD_RF_LBT_RETRY;
-	RT_SendDataToRFTask(&txm, portMAX_DELAY);
+/**
+ * @brief Paket se neodesle (radio prave vysila jiny paket nebo nefunguje):
+ *        dostane +TX:BUSY. Strukturu packet_info_t uvolni radio_task.
+ */
+static void _RF_RejectBusyTxPacket(dataQueue_t *rxd)
+{
+	dataQueue_t sd;
+
+	vPortFree(((packet_info_t*)rxd->ptr)->packet);
+
+	memset(&sd, 0, sizeof(sd));
+	sd.cmd = CMD_MAIN_RF_TX_BUSY;
+	MT_SendDataToMainTask(&sd, portMAX_DELAY);
 }
 
 /**
- * @brief Uvolni TX paket, ktery nelze odeslat, a nahlasi chybu radia.
- *        Strukturu packet_info_t uvolni radio_task.
+ * @brief Radio nefunguje: paket dostane +TX:BUSY jako svuj vysledek
+ *        a host se dozvi i stav radia (+RADIO:ERROR).
  */
 static void _RF_RejectTxPacket(dataQueue_t *rxd)
 {
-	vPortFree(((packet_info_t*)rxd->ptr)->packet);
+	_RF_RejectBusyTxPacket(rxd);
 	_RF_ReportRadioError();
 }
 
@@ -183,6 +210,7 @@ void radio_task_on(radio_context_t *ctx, dataQueue_t *rxd)
 	switch (rxd->cmd)
 	{
 		case CMD_RF_TURN_ON:
+			ru_radio_cancel_tx(ctx);
 			ru_radio_process_commands(RADIO_CMD_STOP_TX_AND_DISCARD, ctx, rxd);
 
 			if (_RF_InitRadio(ctx))
@@ -198,6 +226,7 @@ void radio_task_on(radio_context_t *ctx, dataQueue_t *rxd)
 			break;
 
 		case CMD_RF_TURN_OFF:
+			ru_radio_cancel_tx(ctx);
 			ru_radio_process_commands(RADIO_CMD_STOP_TX_AND_DISCARD, ctx, rxd);
 			ru_radio_process_commands(RADIO_CMD_SLEEP,ctx,rxd);
 
@@ -213,6 +242,11 @@ void radio_task_on(radio_context_t *ctx, dataQueue_t *rxd)
 			break;
 
 		case CMD_RF_SEND_DATA_NOW:
+			if (ru_radio_is_sending_packet(ctx))
+			{
+				_RF_RejectBusyTxPacket(rxd);
+				break;
+			}
 			ru_radio_process_commands(RADIO_CMD_STOP_TX_AND_DISCARD, ctx, rxd);
 			ru_radio_process_commands(RADIO_CMD_SEND_UNIVERSAL_PAYLOAD_NOW,ctx,rxd);
 			break;
@@ -220,10 +254,6 @@ void radio_task_on(radio_context_t *ctx, dataQueue_t *rxd)
 		case CMD_RF_SEND_DATA_LBT:
 			ru_radio_process_commands(RADIO_CMD_SEND_UNIVERSAL_PAYLOAD_LBT, ctx, rxd);
 			rxd->ptr = NULL;	// paket prevzalo LBT, radio_task ho nesmi uvolnit
-			break;
-
-		case CMD_RF_LBT_RETRY:
-			ru_radio_lbt_timer_event(ctx);
 			break;
 
 		case CMD_RF_CAD_CHECK:
@@ -255,6 +285,7 @@ void radio_task_on(radio_context_t *ctx, dataQueue_t *rxd)
 			break;
 
 		case CMD_RF_TX_CW:
+			ru_radio_cancel_tx(ctx);
 			ru_radio_process_commands(RADIO_CMD_STOP_TX_AND_DISCARD, ctx, rxd);
 
 			if (rxd->data == 1)
@@ -305,27 +336,22 @@ bool RT_SendDataToRFTask(dataQueue_t *data, TickType_t timeout)
 void radio_task(void)
 {	
 	dataQueue_t rxd;
-	BaseType_t ret;
 	radio_context_t ctx;
+
+	// Zadna polozka kontextu nesmi zaviset na obsahu zasobniku
+	memset(&ctx, 0, sizeof(ctx));
 	ctx.rfTaskState.currentState = RF_TASK_ON;
 	ctx.rfTaskState.previousState = RF_TASK_ON;
 
-	ctx.timers.rfHBTimer.timer = xTimerCreateStatic("RF_TimerHeartBeat", pdMS_TO_TICKS(RF_HEART_BEAT_TIMEOUT_MS),
-   	    		pdFALSE, NULL, _RF_HeartBeat_Callback,  &ctx.timers.rfHBTimer.timerPlace);
 	ctx.timers.rfEventLedTimer.timer = xTimerCreateStatic("RF_Event_LED", pdMS_TO_TICKS(RF_EVENT_LED_TIMEOUT_MS), 
 							pdFALSE, NULL, _RF_EventLed_Callback, &ctx.timers.rfEventLedTimer.timerPlace);
-	ctx.timers.rfLbtTimer.timer = xTimerCreateStatic("RF_LBT", 1,
-							pdFALSE, NULL, _RF_Lbt_Callback, &ctx.timers.rfLbtTimer.timerPlace);
-
-	ctx.lbt.pkt = NULL;
-	ctx.lbt.cad_only = false;
 
 	ru_sx1262_assign(&ctx);
 
 	ctx.rx_to_uart = true;
-	if (_RF_InitRadio(&ctx))
+	if (_RF_InitRadio(&ctx) && ru_radio_start_rx(&ctx))
 	{
-		ru_radio_start_rx(&ctx);
+		ctx.radio_started = true;
 #ifdef HW_LED_STARTUP_BLINK
 		HW_LED_STARTUP_BLINK();
 #endif
@@ -333,17 +359,42 @@ void radio_task(void)
 
 	for(;;)
 	{
-		ret = xQueueReceive(queueRadioHandle, &rxd, portMAX_DELAY);
-		if (ret == pdPASS)
+		if (ctx.radio_fault)
+		{
+			_RF_RecoverRadio(&ctx);
+		}
+
+		// Terminy LBT/CAD a pojistka TX se hlidaji tady, bez casovacu posilajicich zpravy
+		if (xQueueReceive(queueRadioHandle, &rxd, ru_radio_next_wait(&ctx)) == pdPASS)
 		{
 			radio_states[ctx.rfTaskState.currentState](&ctx, &rxd);
 			/* Clear malloc */
 			vPortFree(rxd.ptr);
 			rxd.ptr=NULL;
 		}
+
+		if (!ctx.radio_ok || ctx.radio_fault || ctx.rfTaskState.currentState != RF_TASK_ON)
+		{
+			continue;
+		}
+
+		// Radio uz jednou prijimalo (i po pozdejsim CMD_RF_TURN_ON): neobnovitelna
+		// chyba pak smi restartovat MCU, viz _RF_RecoverRadio
+		if (ru_get_radio_last_status(&ctx) == RF_MODE_RX)
+		{
+			ctx.radio_started = true;
+		}
+
+		// Zprava o preruseni se mohla ztratit (plna fronta); DIO1 zustava aktivni.
+		// Zpracuje se drive nez terminy, aby vysilani nevyprselo s TX_DONE v radiu.
+		if (ru_radio_irq_pin_active(&ctx))
+		{
+			ru_radio_process_IRQ(&ctx);
+		}
+
+		if (!ctx.radio_fault)
+		{
+			ru_radio_deadline_event(&ctx);
+		}
 	}
 }
-
-
-
-

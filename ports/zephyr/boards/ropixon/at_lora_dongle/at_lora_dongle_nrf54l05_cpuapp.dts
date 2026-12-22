@@ -34,9 +34,10 @@
 
 	leds {
 		compatible = "gpio-leds";
-		/* Provisional active HIGH: confirm LED polarities against schematic. */
+		/* Active HIGH per the REV2.0 export. Only LED1 (red) and LED2 (blue)
+		 * are fitted; P1.05 has no LED, so there is no green heartbeat LED.
+		 */
 		led_blue: led-blue { gpios = <&gpio1 4 GPIO_ACTIVE_HIGH>; };
-		led_green: led-green { gpios = <&gpio1 5 GPIO_ACTIVE_HIGH>; };
 		led_red: led-red { gpios = <&gpio1 6 GPIO_ACTIVE_HIGH>; };
 	};
 
@@ -76,6 +77,23 @@
 };
 
 &clock { status = "okay"; };
+
+/* L1 (4.7 uH) is fitted between DCC and DECD: switch VREGMAIN from the start-up
+ * LDO to DC/DC as Nordic requires for operation.
+ */
+&regulators {
+	status = "okay";
+};
+
+&vregmain {
+	status = "okay";
+	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+/* The 32 MHz crystal X1 is not fitted. Nothing may start HFXO: the CPU and
+ * peripherals run from HFINT, LFCLK from LFRC without HFXO-based calibration
+ * (see the board defconfig), and the nRF radio is not used.
+ */
 &gpio0 { status = "okay"; };
 &gpio1 { status = "okay"; };
 &gpio2 { status = "okay"; };

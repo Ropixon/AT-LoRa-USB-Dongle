@@ -151,6 +151,8 @@ AT+LR_TX_SET=SF:7,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:
 AT+LR_RX_SET=SF:7,BW:7,CR:45,Freq:869525000,IQInv:0,HeaderMode:0,CRC:1,Preamble:8,LDRO:2
 ```
 
+`AT+LR_TX_SET` a `AT+LR_RX_SET` přijímají libovolnou podmnožinu dvojic `KLÍČ:hodnota` (na velikosti písmen u klíčů nezáleží): `SF`, `BW`, `CR`, `Freq`, `IQInv`, `HeaderMode`, `CRC`, `Preamble`, `LDRO`, `SyncWord` (2 hex číslice), jen pro TX `Power`, jen pro RX `PayloadLen` (pro implicitní hlavičku, kde přijímač musí znát přesnou délku paketu; 0 = 255 B, vhodné pro explicitní hlavičku). Firmware nejdřív zkontroluje všechny hodnoty. Platný příkaz odpoví jediným `OK`; neplatný odpoví jediným řádkem `ERROR: ...` a nic nezmění. Deska nRF54L05 uloží celý příkaz jedním zápisem; EEPROM STM32 ukládá změněné hodnoty postupně, takže výpadek napájení během zápisu může část z nich ponechat. Firmware do verze 1.4.0 odpovídal `OK` za každý parametr a hodnoty nastavené před chybou ponechal. `AT+LR_TX_SET?` a `AT+LR_RX_SET?` vypíšou aktuální hodnoty; `AT+LR_RX_SET?` už nevypisuje vysílací výkon.
+
 ### RF vysílání a příjem
 
 | Příkaz | Popis | Příklad |
@@ -190,23 +192,23 @@ Vypíše se po každém dokončeném RF vysílání (`AT+RF_TX_HEX`, `AT+RF_TX_T
 ```
 +TX:BUSY
 ```
-Vypíše se, pokud se paket z `AT+RF_TX_LBT` neodeslal: kanál zůstal obsazený, ještě čekal jiný `AT+RF_TX_LBT`, nebo vysílání zrušil jiný rádiový příkaz (`AT+RF_TX_HEX`, `AT+RF_TX_CW`...).
+Vypíše se, pokud se paket neodeslal: kanál pro paket z `AT+RF_TX_LBT` zůstal obsazený, ještě čekal jiný `AT+RF_TX_LBT`, vysílání zrušil jiný rádiový příkaz (`AT+RF_TX_HEX`, `AT+RF_TX_CW`...), nebo `AT+RF_TX_HEX` / `AT+RF_TX_TXT` / `AT+RF_TX_SAVED` přišel v době, kdy se ještě vysílal předchozí paket. Právě vysílaný paket se nepřeruší a skončí `+TX:DONE`. `+TX:BUSY` dostane také paket, jehož vysílání přerušila chyba rádia, a paket požadovaný v době, kdy rádio nefunguje. Každý přijatý paket skončí právě jedním `+TX:DONE` nebo `+TX:BUSY`. Když je sériový výstup déle než sekundu zahlcený (nRF54L05), může se tento řádek zahodit, proto má host používat i vlastní timeout.
 
 **Chyba rádia** se oznámí automaticky:
 ```
 +RADIO:ERROR
 ```
-Vypíše se, pokud se při startu nepodaří inicializovat LoRa rádio (SX1262), nebo pokud je požadováno vysílání (`AT+RF_TX_*`, `AT+RF_TX_CW`) nebo kontrola kanálu (`AT+RF_CAD`) a rádio nefunguje. Dongle se v tomto případě nerestartuje - AT příkazy fungují dál, ale `+TX:DONE` ani `+RX:` nepřijdou. Zkontrolujte HW a zkuste `AT+SYS_RESTART`.
+Hlásí stav LoRa rádia (SX1262), ne výsledek paketu (pakety končí `+TX:DONE` nebo `+TX:BUSY`). Vypíše se, pokud se při startu nepodaří inicializovat rádio, pokud je požadováno vysílání (`AT+RF_TX_*`, `AT+RF_TX_CW`) nebo kontrola kanálu (`AT+RF_CAD`) a rádio nefunguje, nebo pokud selže jakákoli operace s rádiem (SPI, RX, CAD, TX) či `+TX:DONE` nepřijde včas. Po chybě dongle rádio resetuje a znovu inicializuje (nejvýše třikrát) a vrátí ho do RX. Pokud to nepomůže a rádio od startu fungovalo, dongle se sám restartuje. Pokud se rádio nepodaří inicializovat už při startu, dongle to znovu nezkouší a nerestartuje se: AT příkazy fungují dál, ale `+TX:DONE` ani `+RX:` nepřijdou; zkontrolujte HW a zkuste `AT+SYS_RESTART`.
 
 ### Uložené pakety a periodické vysílání
 Do AT dongelu je možné uložit jeden paket (NVMA pamět), ten je pak možné kdykoliv odeslat, nebo nastavit periodické odesílání
 | Příkaz | Popis | Příklad |
 |--------|-------|---------|
 | `AT+RF_SAVE_PACKET` | Uložit paket do paměti | `AT+RF_SAVE_PACKET=010203` |
-| `AT+RF_TX_SAVED` | Vyslat uložený paket 1x | `AT+RF_TX_SAVED` |
+| `AT+RF_TX_SAVED` | Vyslat uložený paket 1x (přijme i `=1`); bez uloženého paketu `ERROR: No packet saved` | `AT+RF_TX_SAVED` |
 | `AT+RF_TX_SAVED_REPEAT` | Start/stop periodického TX | `AT+RF_TX_SAVED_REPEAT=ON` |
 | `AT+RF_TX_NVM_PERIOD` | Nastavit periodu vysílání uloženého paketu | `AT+RF_TX_NVM_PERIOD=1000` |
-| `AT+RF_TX_PERIOD_STATUS` | Aktuální status periodického TX | `AT+RF_TX_PERIOD_STATUS?` |
+| `AT+RF_TX_PERIOD_STATUS` | Stav periodického TX jako `<aktivní 0/1>,<perioda_ms>`, např. `1,1000` | `AT+RF_TX_PERIOD_STATUS?` |
 
 ### RF test příkazy
 Pro různé testovací účely se mohou hodit tyto 3 příkazi, obzvláště "AT+RF_TX_CW=1 (ON), =0 (OFF), ?", která zapne vysílání nosné frekvence (žádná modulovaná data).

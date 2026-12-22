@@ -25,5 +25,10 @@ bool SP_PlatformInit(SP_Context_t *sp_ctx);
 HAL_StatusTypeDef SP_HandleUARTError(SP_Context_t *sp_ctx);
 bool SP_RxComplete(SP_Context_t *sp_ctx, uint16_t size);
 void SP_SendString(const char *response);
+void SP_FlushTx(uint32_t margin_ms);
+/* Collect all writes of one reply and queue them in one piece at SP_ReplyEnd.
+ * Call SP_ReplyEnd only when SP_ReplyBegin returned true. */
+bool SP_ReplyBegin(void);
+void SP_ReplyEnd(void);
 
 #endif

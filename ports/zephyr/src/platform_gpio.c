@@ -13,7 +13,6 @@
 #define RADIO_NODE DT_NODELABEL(sx1262)
 
 GPIO_TypeDef platform_led_blue = GPIO_DT_SPEC_GET(DT_NODELABEL(led_blue), gpios);
-GPIO_TypeDef platform_led_green = GPIO_DT_SPEC_GET(DT_NODELABEL(led_green), gpios);
 GPIO_TypeDef platform_led_red = GPIO_DT_SPEC_GET(DT_NODELABEL(led_red), gpios);
 GPIO_TypeDef platform_radio_reset = GPIO_DT_SPEC_GET(DONGLE_NODE, reset_gpios);
 GPIO_TypeDef platform_radio_busy = GPIO_DT_SPEC_GET(DONGLE_NODE, busy_gpios);
@@ -104,7 +103,6 @@ int platform_init(void)
     } pins[] =
     {
         { &platform_led_blue, GPIO_OUTPUT_INACTIVE },
-        { &platform_led_green, GPIO_OUTPUT_INACTIVE },
         { &platform_led_red, GPIO_OUTPUT_INACTIVE },
         { &platform_radio_nss, GPIO_OUTPUT_INACTIVE },
         { &platform_radio_reset, GPIO_OUTPUT_INACTIVE },

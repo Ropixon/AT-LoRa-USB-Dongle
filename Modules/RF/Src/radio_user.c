@@ -78,6 +78,113 @@ ral_lora_cr_t get_lora_cr_from_user_value(uint8_t user_value)
 
 
 /**
+ * @brief Operace s SX1262 selhala. RF task po zpracovani zpravy radio obnovi
+ *        a nahlasi +RADIO:ERROR.
+ */
+static void _ru_fault(radio_context_t *ctx, const char *operation)
+{
+	(void)operation;	// jen pro log, ktery muze byt vypnuty
+	LOG_INFO("Radio fault: %s", operation);
+	if (ctx->rfConfig.lastMode == RF_MODE_TX)
+	{
+		ctx->txInterrupted = true;	// paket dostane +TX:BUSY z obnovy radia
+	}
+	ctx->radio_fault = true;
+	ctx->rfConfig.lastMode = RF_MODE_IDLE;
+}
+
+static void _ru_deadline_set(radio_deadline_t *deadline, uint32_t delay_ms)
+{
+	// 64-bit: pdMS_TO_TICKS overflows for very long transmissions (SF12, long
+	// preamble). Half the tick range keeps the signed due-time comparison valid.
+	uint64_t ticks64 = ((uint64_t)delay_ms * configTICK_RATE_HZ) / 1000u;
+	TickType_t ticks = (ticks64 > (UINT32_MAX / 2u)) ? (TickType_t)(UINT32_MAX / 2u) : (TickType_t)ticks64;
+
+	deadline->due = xTaskGetTickCount() + ((ticks == 0) ? 1 : ticks);
+	deadline->active = true;
+}
+
+static void _ru_deadline_clear(radio_deadline_t *deadline)
+{
+	deadline->active = false;
+}
+
+static bool _ru_deadline_due(const radio_deadline_t *deadline, TickType_t now)
+{
+	return deadline->active && (int32_t)(now - deadline->due) >= 0;
+}
+
+/**
+ * @brief Prave se vysila paket a ceka se na jeho TX_DONE.
+ */
+bool ru_radio_is_sending_packet(radio_context_t *ctx)
+{
+	return ctx->rfConfig.lastMode == RF_MODE_TX;
+}
+
+/**
+ * @brief Vlastni vysilani obsazuje kanal (paket nebo nosna).
+ */
+static bool _ru_is_transmitting(radio_context_t *ctx)
+{
+	return ctx->rfConfig.lastMode == RF_MODE_TX || ctx->rfConfig.lastMode == RF_MODE_TX_CW;
+}
+
+/**
+ * @brief Jiny prikaz prerusuje vysilani paketu: paket dostane +TX:BUSY,
+ *        aby kazdy prijaty pozadavek mel prave jeden vysledek. Na radio nesaha.
+ */
+void ru_radio_cancel_tx(radio_context_t *ctx)
+{
+	dataQueue_t txm;
+
+	if (!ru_radio_is_sending_packet(ctx))
+	{
+		return;
+	}
+
+	_ru_deadline_clear(&ctx->txTimeout);
+	ctx->rfConfig.lastMode = RF_MODE_IDLE;
+
+	memset(&txm, 0, sizeof(txm));
+	txm.cmd = CMD_MAIN_RF_TX_BUSY;
+	MT_SendDataToMainTask(&txm, portMAX_DELAY);
+}
+
+/**
+ * @brief Jak dlouho smi RF task cekat na dalsi zpravu (nejblizsi termin).
+ */
+TickType_t ru_radio_next_wait(radio_context_t *ctx)
+{
+	const radio_deadline_t *deadlines[] = { &ctx->txTimeout, &ctx->lbt.timer };
+	TickType_t now = xTaskGetTickCount();
+	TickType_t wait = portMAX_DELAY;
+
+	for (size_t i = 0; i < sizeof(deadlines) / sizeof(deadlines[0]); i++)
+	{
+		if (deadlines[i]->active)
+		{
+			int32_t remaining = (int32_t)(deadlines[i]->due - now);
+			TickType_t ticks = (remaining > 0) ? (TickType_t)remaining : 0;
+			if (ticks < wait)
+			{
+				wait = ticks;
+			}
+		}
+	}
+	return wait;
+}
+
+/**
+ * @brief Je DIO1 aktivni? Zachyti preruseni, jehoz zprava se ztratila.
+ */
+bool ru_radio_irq_pin_active(radio_context_t *ctx)
+{
+	return HAL_GPIO_ReadPin(ctx->rfConfig.radioHal.pin_DIO1.port,
+	                        ctx->rfConfig.radioHal.pin_DIO1.pin) == GPIO_PIN_SET;
+}
+
+/**
  * @brief 
  * 
  * @param ctx 
@@ -133,6 +240,7 @@ void ru_sx1262_assign( radio_context_t	*ctx)
 	ctx->rfConfig.loraParam_rx.pkt_params.preamble_len_in_symb=8;
 	ctx->rfConfig.loraParam_rx.pkt_params.pld_len_in_bytes = RF_RX_PACKET_LEN;
 	ctx->rfConfig.loraParam_rx.sync_word = 0x12;	
+	ctx->rfConfig.loraParam_rx.symb_nb_timeout = 0;	// kontinualni RX bez symbolove pojistky
 
 	/* config tx */
 	ctx->rfConfig.loraParam_tx.mod_params.bw=RF_TX_BW;
@@ -147,6 +255,7 @@ void ru_sx1262_assign( radio_context_t	*ctx)
 	ctx->rfConfig.loraParam_tx.pkt_params.preamble_len_in_symb=8;
 	ctx->rfConfig.loraParam_tx.pkt_params.pld_len_in_bytes = 1;
 	ctx->rfConfig.loraParam_tx.sync_word = 0x12;	
+	ctx->rfConfig.loraParam_tx.symb_nb_timeout = 0;
 
 
 	ctx->rfConfig.ralf = ( ralf_t ) RALF_SX126X_INSTANTIATE( &ctx->rfConfig.radioHal );
@@ -184,10 +293,8 @@ bool ru_radioInit(radio_context_t *ctx)
 	if(ret!=RAL_STATUS_OK) return false;
 
 	/* zkouska pripojeni */
-	uint8_t read;
-	ral_read_reg( ral, 0x08AC, (uint8_t*)&read,1);
-
-	if(read!=0x94)
+	uint8_t read = 0;
+	if (ral_read_reg(ral, 0x08AC, &read, 1) != RAL_STATUS_OK || read != 0x94)
 	{
 		return false;
 	}
@@ -216,7 +323,6 @@ bool ru_radioInit(radio_context_t *ctx)
 #endif
 
 	ctx->rfConfig.lastMode = RF_MODE_IDLE;
-	ctx->rx_to_uart = true;
 	return true;
 
 }
@@ -394,16 +500,21 @@ bool ru_radioCleanAndStandby(ral_standby_cfg_t standbyMode, radio_context_t *ctx
 	ral_t* ral;
 	ral = &ctx->rfConfig.ralf.ral;
 
+	ral_status_t ret = RAL_STATUS_OK;
+
 	ctx->rfConfig.lastMode = RF_MODE_IDLE;
-	ral_set_standby(ral, standbyMode);
+	_ru_deadline_clear(&ctx->txTimeout);
+	ret += ral_set_standby(ral, standbyMode);
 
 	ru_radio_rfSwitch(false,ctx);
 
-	ral_clear_irq_status(ral, RAL_IRQ_ALL);
+	ret += ral_clear_irq_status(ral, RAL_IRQ_ALL);
 
-	/* restart HB timer */
-	osTimerStart(ctx->timers.rfHBTimer.timer,pdMS_TO_TICKS(RF_HEART_BEAT_TIMEOUT_MS));
-
+	if (ret != RAL_STATUS_OK)
+	{
+		_ru_fault(ctx, "standby");
+		return false;
+	}
 	return true;
 }
 
@@ -442,16 +553,17 @@ bool ru_radio_send_packet(uint8_t *data, uint8_t size, radio_context_t	*ctx)
 {
 	ral_t* ral;
 	ralf_t* ralf;
+	ral_status_t ret = RAL_STATUS_OK;
 
 	ralf = &ctx->rfConfig.ralf;	
 	ral = &ctx->rfConfig.ralf.ral;
 
-	ral_set_dio_irq_params(ral, RAL_IRQ_TX_DONE );
+	ret += ral_set_dio_irq_params(ral, RAL_IRQ_TX_DONE );
 
 	ctx->rfConfig.loraParam_tx.pkt_params.pld_len_in_bytes = size;
 	ru_load_radio_config_tx(&ctx->rfConfig.loraParam_tx);
 
-	ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_tx);
+	ret += ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_tx);
 
 	LOG_INFO("TX params: Freq: %lu Hz, SF: %d, BW: %d, CR: %d/%d, Preamble: %d symb, CRC: %s, IQ Inv: %s",
 		ctx->rfConfig.loraParam_tx.rf_freq_in_hz,
@@ -464,11 +576,28 @@ bool ru_radio_send_packet(uint8_t *data, uint8_t size, radio_context_t	*ctx)
 		ctx->rfConfig.loraParam_tx.pkt_params.invert_iq_is_on ? "ON" : "OFF"
 	);
 
-	ral_set_pkt_payload(ral, data, size);
+	ret += ral_set_pkt_payload(ral, data, size);
+	if (ret != RAL_STATUS_OK)
+	{
+		ctx->txInterrupted = true;
+		_ru_fault(ctx, "TX setup");
+		return false;
+	}
+
 	ru_radio_rfSwitch(true,ctx);
-	ral_set_tx(ral);
+	if (ral_set_tx(ral) != RAL_STATUS_OK)
+	{
+		ctx->txInterrupted = true;
+		_ru_fault(ctx, "TX start");
+		return false;
+	}
 
 	ctx->rfConfig.lastMode = RF_MODE_TX;
+
+	// Pojistka: bez TX_DONE by host na vysledek cekal navzdy
+	uint32_t toa_ms = ral_sx126x_get_lora_time_on_air_in_ms(&ctx->rfConfig.loraParam_tx.pkt_params,
+	                                                        &ctx->rfConfig.loraParam_tx.mod_params);
+	_ru_deadline_set(&ctx->txTimeout, toa_ms + toa_ms / 10u + RF_TX_TIMEOUT_MARGIN_MS);
 
 	return true;
 }
@@ -505,7 +634,7 @@ void ru_radio_rfSwitch(bool tx,radio_context_t	*ctx)
  * 
  * @param ctx 
  */
-void ru_radio_start_rx(radio_context_t	*ctx)
+bool ru_radio_start_rx(radio_context_t	*ctx)
 {
 	ral_t* ral;
 	ralf_t* ralf;
@@ -513,7 +642,10 @@ void ru_radio_start_rx(radio_context_t	*ctx)
 	ral = &ctx->rfConfig.ralf.ral;
 	ralf = &ctx->rfConfig.ralf;
 
-	ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC, ctx);
+	if (!ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC, ctx))
+	{
+		return false;
+	}
 
 	ru_load_radio_config_rx(&ctx->rfConfig.loraParam_rx);
 
@@ -534,9 +666,14 @@ void ru_radio_start_rx(radio_context_t	*ctx)
 	ret += ral_cfg_rx_boosted(ral, true);
 	ret += ral_set_rx(ral, RAL_RX_TIMEOUT_CONTINUOUS_MODE);
 
-	if(ret != RAL_STATUS_OK) _exit(5315321);
+	if (ret != RAL_STATUS_OK)
+	{
+		_ru_fault(ctx, "RX start");
+		return false;
+	}
 
 	ctx->rfConfig.lastMode = RF_MODE_RX;
+	return true;
 }
 
 
@@ -641,11 +778,7 @@ static const lbt_cad_cfg_t *_lbt_load_tx_config(radio_context_t *ctx)
 
 static void _lbt_arm_timer(radio_context_t *ctx, uint32_t delay_ms)
 {
-	TickType_t ticks = pdMS_TO_TICKS(delay_ms);
-
-	if (ticks == 0) ticks = 1;	// xTimerChangePeriod nulovou periodu neprijme
-
-	xTimerChangePeriod(ctx->timers.rfLbtTimer.timer, ticks, pdMS_TO_TICKS(100));
+	_ru_deadline_set(&ctx->lbt.timer, delay_ms);
 }
 
 /**
@@ -653,7 +786,7 @@ static void _lbt_arm_timer(radio_context_t *ctx, uint32_t delay_ms)
  */
 static void _lbt_release(radio_context_t *ctx)
 {
-	xTimerStop(ctx->timers.rfLbtTimer.timer, pdMS_TO_TICKS(100));
+	_ru_deadline_clear(&ctx->lbt.timer);
 
 	vPortFree(ctx->lbt.pkt->packet);
 	vPortFree(ctx->lbt.pkt);
@@ -673,13 +806,17 @@ static void _lbt_transmit(radio_context_t *ctx)
 {
 	packet_info_t *pkt = ctx->lbt.pkt;
 
-	ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC, ctx);
-	ru_radio_send_packet(pkt->packet, pkt->size, ctx);
-
-	HW_LED_RF_EVENT_ON();
-	osTimerStart(ctx->timers.rfEventLedTimer.timer, pdMS_TO_TICKS(RF_EVENT_LED_TIMEOUT_MS));
-
-	LOG_INFO("LBT TX: %d B", pkt->size);
+	if (!ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC, ctx))
+	{
+		ctx->txInterrupted = true;
+	}
+	else if (ru_radio_send_packet(pkt->packet, pkt->size, ctx))
+	{
+		HW_LED_RF_EVENT_ON();
+		osTimerStart(ctx->timers.rfEventLedTimer.timer, pdMS_TO_TICKS(RF_EVENT_LED_TIMEOUT_MS));
+		LOG_INFO("LBT TX: %d B", pkt->size);
+	}
+	// Pri chybe dostane paket +TX:BUSY z obnovy radia (txInterrupted)
 	_lbt_release(ctx);
 }
 
@@ -697,7 +834,10 @@ static void _lbt_start_cad(radio_context_t *ctx, radio_modes_e mode)
 	ral_lora_cad_params_t cadPar;
 	const lbt_cad_cfg_t *cfg;
 
-	ru_radioCleanAndStandby(RAL_STANDBY_CFG_RC, ctx);
+	if (!ru_radioCleanAndStandby(RAL_STANDBY_CFG_RC, ctx))
+	{
+		return;		// obnova radia ukonci LBT paket s +TX:BUSY
+	}
 
 	// Backoff prepina radio na RX parametry, TX konfigurace se musi nahrat pri kazdem pokusu
 	cfg = _lbt_load_tx_config(ctx);
@@ -717,7 +857,8 @@ static void _lbt_start_cad(radio_context_t *ctx, radio_modes_e mode)
 
 	if (ret != RAL_STATUS_OK)
 	{
-		LOG_INFO("CAD start failed");
+		_ru_fault(ctx, "CAD start");	// obnova radia ukonci LBT paket s +TX:BUSY
+		return;
 	}
 
 	_lbt_arm_timer(ctx, 2u * ctx->lbt.tcad_ms + LBT_CAD_TIMEOUT_MARGIN_MS);
@@ -737,13 +878,23 @@ static void _lbt_backoff(radio_context_t *ctx, uint32_t remaining_ms)
 	if (high > remaining_ms) high = remaining_ms;
 	if (low > high) low = high;
 
-	// Probihajici vlastni TX neprerusujeme, RX zapne jeho TX_DONE
-	if (ctx->rfConfig.lastMode != RF_MODE_TX)
+	// Probihajici vlastni vysilani neprerusujeme, RX zapne jeho TX_DONE
+	if (!_ru_is_transmitting(ctx))
 	{
 		ru_radio_start_rx(ctx);
 	}
 
 	_lbt_arm_timer(ctx, low + (_lbt_random() % (high - low + 1u)));
+}
+
+/**
+ * @brief Nejpozdejsi start TX: deadline plus jeden CAD, ktery smi zacit
+ *        nejpozdeji v deadlinu (max_ms = 0 tak povoli prave jeden CAD).
+ */
+static bool _lbt_tx_window_open(radio_context_t *ctx)
+{
+	TickType_t latest = ctx->lbt.deadline + pdMS_TO_TICKS(ctx->lbt.tcad_ms + LBT_CAD_TIMEOUT_MARGIN_MS);
+	return (int32_t)(latest - xTaskGetTickCount()) >= 0;
 }
 
 /**
@@ -761,14 +912,22 @@ static void _lbt_on_busy(radio_context_t *ctx)
 	}
 	else if (ctx->lbt.tx_on_timeout)
 	{
-		_lbt_transmit(ctx);
+		if (ru_radio_is_sending_packet(ctx))
+		{
+			// Vlastni paket nerusime, LBT paket odejde hned po jeho TX_DONE
+			_lbt_arm_timer(ctx, LBT_CAD_TIMEOUT_MARGIN_MS);
+		}
+		else
+		{
+			_lbt_transmit(ctx);
+		}
 	}
 	else
 	{
 		_lbt_release(ctx);
 		_lbt_report_busy();
 
-		if (ctx->rfConfig.lastMode != RF_MODE_TX)
+		if (!_ru_is_transmitting(ctx))
 		{
 			ru_radio_start_rx(ctx);
 		}
@@ -790,7 +949,7 @@ static void _cad_report(uint32_t result)
  */
 static void _cad_finish(radio_context_t *ctx, uint32_t result)
 {
-	xTimerStop(ctx->timers.rfLbtTimer.timer, pdMS_TO_TICKS(100));
+	_ru_deadline_clear(&ctx->lbt.timer);
 	ctx->lbt.cad_only = false;
 
 	_cad_report(result);
@@ -811,13 +970,17 @@ void ru_radio_cad_check(radio_context_t *ctx)
 		return;
 	}
 
-	if (ctx->rfConfig.lastMode == RF_MODE_TX)
+	if (_ru_is_transmitting(ctx))
 	{
 		_cad_report(CAD_RESULT_BUSY);	// kanal obsazuje nase vlastni vysilani (TX/CW)
 		return;
 	}
 
-	// Pripadny predchozi samostatny CAD se restartuje, vysledek prijde jen jednou
+	// Predchozi samostatny CAD dostane vlastni vysledek, pak zacne novy
+	if (ctx->lbt.cad_only)
+	{
+		_cad_report(CAD_RESULT_ERROR);
+	}
 	ctx->lbt.cad_only = true;
 	_lbt_start_cad(ctx, RF_MODE_CAD);
 }
@@ -833,7 +996,7 @@ static void _cad_abort(radio_context_t *ctx)
 		return;
 	}
 
-	xTimerStop(ctx->timers.rfLbtTimer.timer, pdMS_TO_TICKS(100));
+	_ru_deadline_clear(&ctx->lbt.timer);
 	ctx->lbt.cad_only = false;
 	_cad_report(CAD_RESULT_ERROR);
 }
@@ -841,7 +1004,7 @@ static void _cad_abort(radio_context_t *ctx)
 static void _lbt_attempt(radio_context_t *ctx)
 {
 	// Vlastni probihajici vysilani bereme jako obsazeny kanal
-	if (ctx->rfConfig.lastMode == RF_MODE_TX)
+	if (_ru_is_transmitting(ctx))
 	{
 		_lbt_on_busy(ctx);
 	}
@@ -879,11 +1042,11 @@ void ru_radio_send_packet_lbt(packet_info_t *pkt, uint32_t max_delay_ms, bool tx
 }
 
 /**
- * @brief Vyprsel LBT timer (CMD_RF_LBT_RETRY).
+ * @brief Vyprsel LBT termin.
  *
  * @param ctx
  */
-void ru_radio_lbt_timer_event(radio_context_t *ctx)
+static void _lbt_timer_event(radio_context_t *ctx)
 {
 	if (ctx->lbt.cad_only)
 	{
@@ -899,6 +1062,11 @@ void ru_radio_lbt_timer_event(radio_context_t *ctx)
 	if (ctx->rfConfig.lastMode == RF_MODE_LBT_CAD)
 	{
 		_lbt_on_busy(ctx);	// CAD_DONE neprisel
+	}
+	else if ((int32_t)(ctx->lbt.deadline - xTaskGetTickCount()) * (int32_t)portTICK_PERIOD_MS
+	         < (int32_t)ctx->lbt.tcad_ms)
+	{
+		_lbt_on_busy(ctx);	// novy CAD by skoncil az po max_ms (zpozdeny backoff)
 	}
 	else
 	{
@@ -921,6 +1089,55 @@ void ru_radio_lbt_abort(radio_context_t *ctx)
 
 	_lbt_release(ctx);
 	_lbt_report_busy();
+}
+
+/**
+ * @brief Ukonci vsechny cekajici operace po chybe radia: preruseny a cekajici
+ *        LBT paket dostanou +TX:BUSY, samostatny CAD +CAD:ERROR. Na radio nesaha.
+ */
+void ru_radio_abort_pending(radio_context_t *ctx)
+{
+	_ru_deadline_clear(&ctx->txTimeout);
+	if (ctx->txInterrupted)
+	{
+		ctx->txInterrupted = false;
+		_lbt_report_busy();		// paket, jehoz vysilani chyba prerusila
+	}
+	_cad_abort(ctx);
+	ru_radio_lbt_abort(ctx);
+	_ru_deadline_clear(&ctx->lbt.timer);
+}
+
+/**
+ * @brief RF task dosel k nejblizsimu terminu (viz ru_radio_next_wait).
+ */
+void ru_radio_deadline_event(radio_context_t *ctx)
+{
+	TickType_t now = xTaskGetTickCount();
+
+	if (_ru_deadline_due(&ctx->txTimeout, now))
+	{
+		_ru_deadline_clear(&ctx->txTimeout);
+		if (ru_radio_is_sending_packet(ctx))
+		{
+			if (ru_radio_irq_pin_active(ctx))
+			{
+				ru_radio_process_IRQ(ctx);	// TX_DONE uz je nastaveny, jen nezpracovany
+			}
+			if (ru_radio_is_sending_packet(ctx))
+			{
+				// TX_DONE neprisel: obnova radia ukonci paket s +TX:BUSY
+				_ru_fault(ctx, "TX_DONE timeout");
+				return;
+			}
+		}
+	}
+
+	if (_ru_deadline_due(&ctx->lbt.timer, now))
+	{
+		_ru_deadline_clear(&ctx->lbt.timer);
+		_lbt_timer_event(ctx);
+	}
 }
 
 
@@ -972,33 +1189,48 @@ void ru_radio_process_commands(RFCommands_e cmd,radio_context_t *ctx, const data
 			break;
 
 		case RADIO_CMD_TX_CW:
-			ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC,ctx);
+		{
+			ral_status_t ret = RAL_STATUS_OK;
+
+			if (!ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC,ctx))
+			{
+				break;
+			}
 			ru_load_radio_config_tx(&ctx->rfConfig.loraParam_tx);
 
-			ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_tx);
+			ret += ralf_setup_lora(ralf, &ctx->rfConfig.loraParam_tx);
 
 			// Now enable TX CW mode
 			ru_radio_rfSwitch(true, ctx);
-			ral_set_tx_cw(ral);
+			ret += ral_set_tx_cw(ral);
+			if (ret != RAL_STATUS_OK)
+			{
+				_ru_fault(ctx, "TX CW");
+				break;
+			}
 
 			HW_LED_RF_EVENT_ON();
 			osTimerStart(ctx->timers.rfEventLedTimer.timer,pdMS_TO_TICKS(RF_EVENT_LED_TIMEOUT_MS));
 			
-			ctx->rfConfig.lastMode = RF_MODE_TX;
+			ctx->rfConfig.lastMode = RF_MODE_TX_CW;
 			LOG_INFO("TX CW started at %lu Hz", ctx->rfConfig.loraParam_tx.rf_freq_in_hz);
 			break;
+		}
 
 		case RADIO_CMD_SEND_UNIVERSAL_PAYLOAD_NOW:
 			pkt = (packet_info_t*)rxm->ptr;
-			ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC,ctx);
-			ru_radio_send_packet(pkt->packet,pkt->size,ctx);
-
-			HW_LED_RF_EVENT_ON();
-			osTimerStart(ctx->timers.rfEventLedTimer.timer,pdMS_TO_TICKS(RF_EVENT_LED_TIMEOUT_MS));
+			if (!ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC,ctx))
+			{
+				ctx->txInterrupted = true;
+			}
+			else if (ru_radio_send_packet(pkt->packet,pkt->size,ctx))
+			{
+				HW_LED_RF_EVENT_ON();
+				osTimerStart(ctx->timers.rfEventLedTimer.timer,pdMS_TO_TICKS(RF_EVENT_LED_TIMEOUT_MS));
+				LOG_INFO("RF data sent: %d B, TOA: %lu ms", pkt->size, ru_calculate_toa_ms(pkt->size));
+			}
 
 			vPortFree(pkt->packet);
-			LOG_INFO("RF data sent: %d B, TOA: %lu ms", pkt->size, ru_calculate_toa_ms(pkt->size));
-
 			break;
 
 		case RADIO_CMD_SEND_UNIVERSAL_PAYLOAD_LBT:	//CAD
@@ -1010,9 +1242,16 @@ void ru_radio_process_commands(RFCommands_e cmd,radio_context_t *ctx, const data
 			break;
 
 		case RADIO_CMD_START_RX:
-			ru_radioCleanAndStandby(RAL_STANDBY_CFG_RC,ctx);
-			ru_radio_start_rx(ctx);
-
+			// Behem vysilani paketu RX nezapiname: po TX_DONE se RX spusti
+			// s aktualni konfiguraci z NVM, takze se zmena neztrati
+			if (ru_radio_is_sending_packet(ctx))
+			{
+				break;
+			}
+			if (ru_radioCleanAndStandby(RAL_STANDBY_CFG_RC,ctx))
+			{
+				ru_radio_start_rx(ctx);
+			}
 			break;
 
 		case RADIO_CMD_START_CAD:
@@ -1044,8 +1283,17 @@ void ru_radio_process_IRQ(radio_context_t *ctx)
 	uint8_t			*rx_raw_data;
 
 	mode = ru_get_radio_last_status(ctx);
-	ral_get_irq_status(ral, &irqSet);
-	ral_clear_irq_status(ral, RAL_IRQ_ALL);   /* clear immediately - prevents stale RX_DONE on next spurious EXTI */
+	if (ral_get_irq_status(ral, &irqSet) != RAL_STATUS_OK ||
+	    ral_clear_irq_status(ral, RAL_IRQ_ALL) != RAL_STATUS_OK)   /* clear immediately - prevents stale RX_DONE on next spurious EXTI */
+	{
+		_ru_fault(ctx, "IRQ status");
+		return;
+	}
+
+	if (irqSet == 0)
+	{
+		return;		// zdvojena nebo opozdena udalost, radio dal bezi
+	}
 
 	switch (mode)
 	{
@@ -1058,43 +1306,56 @@ void ru_radio_process_IRQ(radio_context_t *ctx)
 		    	if(ral_get_pkt_payload(ral,MAX_SIZE_RADIO_BUFFER,rxPayload,&rxSize) == RAL_STATUS_OK)
 		    	{
 					ral_lora_rx_pkt_status_t pktStatus;
-					if (ral_get_lora_rx_pkt_status(ral, &pktStatus) == RAL_STATUS_OK)
+					if (ral_get_lora_rx_pkt_status(ral, &pktStatus) != RAL_STATUS_OK)
 					{
-						RSSI = pktStatus.rssi_pkt_in_dbm;
-						SNR = (int8_t)pktStatus.snr_pkt_in_db;
+						_ru_fault(ctx, "RX packet status");
+						return;
 					}
-					else
-					{
-						_exit(351532135);	// puvodni 3515321352 se nevesel do int
-					}
+					RSSI = pktStatus.rssi_pkt_in_dbm;
+					SNR = (int8_t)pktStatus.snr_pkt_in_db;
 					
 					LOG_INFO("RX: %d B, RSSI: %d dBm, SNR: %d dB", rxSize, (int16_t)RSSI, (int16_t)SNR);
 
 					if(ctx->rx_to_uart == true && rxSize > 0)
 					{
-						rx_raw_data =  pvPortMalloc(rxSize);
-						if (rx_raw_data == NULL)
+						bool delivered = false;
+						rx_raw_data = pvPortMalloc(rxSize);
+						rx_pkt = pvPortMalloc(sizeof(packet_info_t));
+
+						if (rx_raw_data != NULL && rx_pkt != NULL)
 						{
-							_exit(313513);
+							memcpy(rx_raw_data,&rxPayload,rxSize);
+							memset(rx_pkt, 0, sizeof(*rx_pkt));
+							rx_pkt->packet = rx_raw_data;
+							rx_pkt->size = (uint8_t)rxSize;
+							rx_pkt->rx_rssi = RSSI;
+							rx_pkt->rx_snr = SNR;
+
+							memset(&txm, 0, sizeof(txm));
+							txm.cmd = CMD_MAIN_RF_RX_PACKET;
+							txm.ptr = rx_pkt;
+
+							// Zahlceny Main task nesmi zablokovat prijem: paket zahodime
+							delivered = MT_SendDataToMainTask(&txm, pdMS_TO_TICKS(200));
 						}
 
-						memcpy(rx_raw_data,&rxPayload,rxSize);
-
-						rx_pkt = pvPortMalloc(sizeof(packet_info_t));
-						rx_pkt->packet = rx_raw_data;
-						rx_pkt->size = rxSize;
-						rx_pkt->rx_rssi = RSSI;
-						rx_pkt->rx_snr = SNR;
-
-						txm.cmd = CMD_MAIN_RF_RX_PACKET;
-						txm.ptr = rx_pkt;
-
-						MT_SendDataToMainTask(&txm, portMAX_DELAY);
+						if (!delivered)
+						{
+							vPortFree(rx_raw_data);
+							vPortFree(rx_pkt);
+							ctx->rxDropped++;
+							LOG_INFO("RX packet dropped (%lu total)", (unsigned long)ctx->rxDropped);
+						}
 
 						HW_LED_RF_EVENT_ON();
 						osTimerStart(ctx->timers.rfEventLedTimer.timer,pdMS_TO_TICKS(RF_EVENT_LED_TIMEOUT_MS));
 					}
 					
+		    	}
+		    	else
+		    	{
+		    		_ru_fault(ctx, "RX payload");
+		    		return;
 		    	}
 		    }
 			else if(irqSet & RAL_IRQ_RX_HDR_ERROR)
@@ -1112,12 +1373,22 @@ void ru_radio_process_IRQ(radio_context_t *ctx)
 			break;
 
 		case RF_MODE_TX:
+			// Potvrzujeme jen skutecny konec vysilani, ne opozdenou udalost RX
+			if ((irqSet & RAL_IRQ_TX_DONE) == 0)
+			{
+				break;
+			}
+
+			_ru_deadline_clear(&ctx->txTimeout);
 			ru_radio_start_rx(ctx);
 
+			memset(&txm, 0, sizeof(txm));
 			txm.cmd = CMD_MAIN_RF_TX_DONE;
-			txm.ptr = NULL;
 			MT_SendDataToMainTask(&txm, portMAX_DELAY);
 			break;
+
+		case RF_MODE_TX_CW:
+			break;		// nosna zadne IRQ neocekava
 
 		case RF_MODE_CAD:
 			if ((irqSet & RAL_IRQ_CAD_DONE) == 0)
@@ -1141,8 +1412,10 @@ void ru_radio_process_IRQ(radio_context_t *ctx)
 				break;	// opozdene IRQ z predchoziho RX, CAD jeste bezi
 			}
 
-			if (irqSet & RAL_IRQ_CAD_OK)
+			_ru_deadline_clear(&ctx->lbt.timer);
+			if ((irqSet & RAL_IRQ_CAD_OK) || !_lbt_tx_window_open(ctx))
 			{
+				// Obsazeno, nebo by TX zacal az po max_ms: rozhodne deadline/force
 				_lbt_on_busy(ctx);
 			}
 			else

@@ -25,7 +25,7 @@
 
 /**
  * @brief Get UART baud rate from EEPROM (simplified version for early init)
- * @return Valid baud rate or default 115200
+ * @return Valid baud rate or NVMA_DEFAULT_UART_BAUD
  */
 static uint32_t GetStoredBaudRate(void)
 {
@@ -37,7 +37,7 @@ static uint32_t GetStoredBaudRate(void)
     {
         return baud;
     }
-    return NVMA_DEFAULT_UART_BAUD;  // Default 115200
+    return NVMA_DEFAULT_UART_BAUD;
 }
 /* USER CODE END 0 */
 

@@ -17,6 +17,7 @@
 #include "auxPin_logic.h"
 #endif
 #include "iwdg.h"
+#include <string.h>
 
 #define LOG_LEVEL	LOG_LEVEL_NONE
 #include "Log.h"
@@ -46,6 +47,9 @@ static uint8_t txBuffer_USART[MAX_UART_RX_BUFFER];
 static uint8_t rxShadowBuffer_USART[MAX_UART_RX_BUFFER];
 
 
+#define MAIN_HEARTBEAT_PERIOD_MS    1000    // watchdog limit is about 2.2 s (STM32) / 2.5 s (nRF)
+
+#if HW_HAS_GREEN_LED
 /**
  * @brief 
  * 
@@ -66,6 +70,7 @@ static void _Main_Alive_Callback(TimerHandle_t xTimer)
     //Next step
     pattern_cnt = (pattern_cnt + 1) % pattern_length;
 }
+#endif
 
 /**
  * @brief Construct a new main rx done callback object
@@ -79,19 +84,40 @@ static void _Main_RX_AT_done_Callback(TimerHandle_t xTimer)
 }
 
 
+/**
+ * @brief Periodic heartbeat tick. A message lost in a full queue only skips
+ *        one cycle; the next tick starts a new one. The main task forwards
+ *        the request to the RF task, so both tasks must be running.
+ */
 static void GeneralSys_IWDG_Callback(TimerHandle_t xTimer)
 {
     (void)xTimer;
     dataQueue_t txm;
-    txm.ptr = NULL;
-    
-    // Send heartbeat request to RF task
-    txm.cmd = CMD_RF_HB_REQUEST;
-    RT_SendDataToRFTask(&txm, 0);       // Non-blocking
+    memset(&txm, 0, sizeof(txm));
 
-    // Notify main task to start collecting responses
     txm.cmd = CMD_MAIN_IWDG_REFRESH;
     MT_SendDataToMainTask(&txm, 0);     // Non-blocking
+}
+
+/**
+ * @brief Periodic TX of the saved packet continues after the result of the
+ *        previous packet, whatever that result was.
+ */
+static void _Main_ContinuePeriodicTx(main_ctx_t *ctx)
+{
+    // Timer ID != NULL: periodic TX is active
+    if (pvTimerGetTimerID(ctx->timers.Periodic_RF_TX.timer) != NULL)
+    {
+        // The period is read on every cycle, so it can change at run time
+        uint32_t period;
+        NVMA_Get_LR_TX_Period_TX(&period);
+        if (xTimerChangePeriod(ctx->timers.Periodic_RF_TX.timer, pdMS_TO_TICKS(period), 0) != pdPASS ||
+            xTimerStart(ctx->timers.Periodic_RF_TX.timer, 0) != pdPASS)
+        {
+            // Timer command queue full: stop instead of staying "active" forever
+            vTimerSetTimerID(ctx->timers.Periodic_RF_TX.timer, NULL);
+        }
+    }
 }
 
 /**
@@ -258,25 +284,14 @@ void main_task_on(main_ctx_t *ctx, dataQueue_t *rxd)
         case CMD_MAIN_RF_TX_DONE:
             // Asynchronni notifikace o dokonceni vysilani
             AT_SendStringResponse("+TX:DONE\r\n");
-
-            // Kontrola zda je aktivní periodické vysílání (timer ID != NULL)
-            if (pvTimerGetTimerID(ctx->timers.Periodic_RF_TX.timer) != NULL)
-            {
-                // Periodické TX je aktivní, restart timeru pro další vysílání
-                // Perioda se načítá z NVM při každém cyklu (umožňuje změnu periody za běhu)
-                uint32_t period;
-                NVMA_Get_LR_TX_Period_TX(&period);
-                xTimerChangePeriod(ctx->timers.Periodic_RF_TX.timer,
-                                  pdMS_TO_TICKS(period), 0);
-                xTimerStart(ctx->timers.Periodic_RF_TX.timer, 0);
-            }
-            // Pokud je timer ID NULL, periodické TX bylo zastaveno - nedělat nic
+            _Main_ContinuePeriodicTx(ctx);
             break;
 
         case CMD_MAIN_RF_TX_BUSY:
-            // LBT paket se neodeslal: kanal zustal obsazeny, nebo bylo vysilani zruseno.
-            // Periodicke TX nepouziva LBT, timer se tady nerestartuje.
+            // Paket se neodeslal: kanal zustal obsazeny (LBT), radio prave
+            // vysilalo jiny paket, nebo bylo vysilani zruseno jinym prikazem
             AT_SendStringResponse("+TX:BUSY\r\n");
+            _Main_ContinuePeriodicTx(ctx);
             break;
 
         case CMD_MAIN_RF_CAD_RESULT:
@@ -298,10 +313,22 @@ void main_task_on(main_ctx_t *ctx, dataQueue_t *rxd)
         case CMD_MAIN_RF_RADIO_ERROR:
             // Radio se nepodarilo inicializovat / nereaguje - info pro uzivatele, bez resetu
             AT_SendStringResponse("+RADIO:ERROR\r\n");
+            _Main_ContinuePeriodicTx(ctx);
             break;
 
 		case CMD_MAIN_AT_RX_PACKET:
+		{
+#ifdef __ZEPHYR__
+			// The reply may consist of several writes; queue it in one piece
+			bool reply = SP_ReplyBegin();
+#endif
 			AtCmdProcessed = GSC_ProcessCommand((eATCommands) rxd->tmp_8, rxShadowBuffer_USART, rxd->tmp_16);
+#ifdef __ZEPHYR__
+			if (reply)
+			{
+				SP_ReplyEnd();
+			}
+#endif
             if(AtCmdProcessed)
             {
                 HW_LED_AT_RX_ON();
@@ -311,12 +338,20 @@ void main_task_on(main_ctx_t *ctx, dataQueue_t *rxd)
 			xSemaphoreGive(xBinarySemaphore_USART);
 
 			break;
+		}
 
 		case CMD_MAIN_IWDG_REFRESH:
-			// Start heartbeat pending, clear previous responses
-			ctx->heartbeat.hb_pending = true;
+		{
+			// Main task is alive; ask the RF task. A new cycle replaces an
+			// unanswered one, so one lost message cannot stop the refreshes.
+			dataQueue_t txm;
+			memset(&txm, 0, sizeof(txm));
+			txm.cmd = CMD_RF_HB_REQUEST;
+
 			ctx->heartbeat.rf_task_alive = false;
+			ctx->heartbeat.hb_pending = RT_SendDataToRFTask(&txm, 0);   // Non-blocking
 			break;
+		}
 
 		case CMD_MAIN_HB_RESPONSE_RF:
 			// RF task responded
@@ -327,11 +362,8 @@ void main_task_on(main_ctx_t *ctx, dataQueue_t *rxd)
 			{
 				// All tasks alive - refresh IWDG
 				refresh_iwdg();
-				
-				// Clear flags and restart timer for next heartbeat cycle
 				ctx->heartbeat.hb_pending = false;
 				ctx->heartbeat.rf_task_alive = false;
-				xTimerStart(ctx->timers.IWDG_timer.timer, 0);
 			}
 			break;
 
@@ -374,6 +406,7 @@ void main_task(void)
 	dataQueue_t	rxd;
 	BaseType_t ret;
 	main_ctx_t ctx;
+	memset(&ctx, 0, sizeof(ctx));
 	ctx.task_state = MAIN_TASK_ON;
 	ctx.heartbeat.hb_pending = false;
 	ctx.heartbeat.rf_task_alive = false;
@@ -381,13 +414,17 @@ void main_task(void)
 	// Initialize all LEDs (turn off)
 	HW_LED_INIT();
 
+#if HW_HAS_GREEN_LED
     ctx.timers.LED_alive.timer = xTimerCreateStatic("LED alive timer", pdMS_TO_TICKS(100), pdFALSE, NULL, 
                                                          _Main_Alive_Callback,  &ctx.timers.LED_alive.timerPlace);
+#endif
 
     ctx.timers.LED_AT_RX_done.timer = xTimerCreateStatic("LED RX done", pdMS_TO_TICKS(100), pdFALSE, NULL, 
                                                         _Main_RX_AT_done_Callback,  &ctx.timers.LED_AT_RX_done.timerPlace);
 
+#if HW_HAS_GREEN_LED
 	osTimerStart(ctx.timers.LED_alive.timer, pdMS_TO_TICKS(100));
+#endif
 
 	/* init and start recieve*/
 	if (xBinarySemaphore_USART == NULL)
@@ -427,15 +464,15 @@ void main_task(void)
 
     uint8_t rxUart;
     dataQueue_t txm;
-    txm.ptr = NULL;
+    memset(&txm, 0, sizeof(txm));
     NVMA_Get_RX_TO_UART(&rxUart);
     
     txm.cmd = CMD_RF_RADIO_RX_TO_UART;
     txm.data = rxUart;
     RT_SendDataToRFTask(&txm, portMAX_DELAY);
 
-    /* create timer for iwdg (one-shot, will be restarted after successful HB collection) */
-    ctx.timers.IWDG_timer.timer = xTimerCreateStatic("IWDG timer", pdMS_TO_TICKS(1000), pdFALSE, NULL, 
+    /* periodic heartbeat: every tick starts a new cycle, see GeneralSys_IWDG_Callback */
+    ctx.timers.IWDG_timer.timer = xTimerCreateStatic("IWDG timer", pdMS_TO_TICKS(MAIN_HEARTBEAT_PERIOD_MS), pdTRUE, NULL, 
                                                          GeneralSys_IWDG_Callback,  &ctx.timers.IWDG_timer.timerPlace);
     
     ctx.timers.Periodic_RF_TX.timer = xTimerCreateStatic("RF Periodic timer", pdMS_TO_TICKS(1000), pdFALSE, NULL,

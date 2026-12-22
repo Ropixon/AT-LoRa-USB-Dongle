@@ -1,5 +1,7 @@
 /* Ropixon configuration storage. The STM32 NVMA API is retained; one NVS
- * record commits the complete configuration atomically on the nRF RRAM. */
+ * record commits the complete configuration atomically on the nRF RRAM.
+ * A record that cannot be read is never overwritten silently: the dongle then
+ * runs read-only on defaults until AT+FACTORY_RST writes a new record. */
 #include "main.h"
 #include "NVMA.h"
 
@@ -15,6 +17,7 @@ LOG_MODULE_REGISTER(nvma, LOG_LEVEL_INF);
 #define NVMA_NVS_ID 1
 #define NVMA_STORAGE_VERSION 1
 #define NVMA_SAVED_PACKET_CAPACITY 256
+BUILD_ASSERT(NVMA_MAX_PACKET_SIZE <= NVMA_SAVED_PACKET_CAPACITY);
 
 typedef struct
 {
@@ -57,7 +60,7 @@ static struct nvs_fs storage;
 static nvma_config_t config;
 static bool init_attempted;
 static bool config_loaded;
-static int init_error;
+static bool read_only;
 
 static void NVMA_Fatal(int result)
 {
@@ -69,9 +72,9 @@ static void NVMA_Fatal(int result)
 
 static void NVMA_RequireReadyLocked(void)
 {
-    if (!storage.ready || !config_loaded || init_error != 0)
+    if (!config_loaded)
     {
-        NVMA_Fatal(init_error != 0 ? init_error : -ENODEV);
+        NVMA_Fatal(-ENODEV);
     }
 }
 
@@ -132,6 +135,13 @@ static int NVMA_WriteLocked(const nvma_config_t *next)
 
 static void NVMA_SaveLocked(void)
 {
+    if (read_only)
+    {
+        /* GSC refuses setters in this mode; keep the stored record intact. */
+        LOG_WRN("Configuration is read-only, change not stored");
+        return;
+    }
+
     int result = NVMA_WriteLocked(&config);
     if (result != 0)
     {
@@ -150,7 +160,7 @@ void NVMA_Init(void)
     init_attempted = true;
 
     const struct flash_area *area = NULL;
-    init_error = flash_area_open(FIXED_PARTITION_ID(storage_partition), &area);
+    int init_error = flash_area_open(FIXED_PARTITION_ID(storage_partition), &area);
     if (init_error == 0 && !device_is_ready(area->fa_dev))
     {
         init_error = -ENODEV;
@@ -193,9 +203,10 @@ void NVMA_Init(void)
         }
         else if (config.magic != NVMA_INIT_MAGIC_VALUE ||
                  config.version != NVMA_STORAGE_VERSION ||
-                 config.saved_packet_size > sizeof(config.saved_packet))
+                 config.saved_packet_size > NVMA_MAX_PACKET_SIZE)
         {
-            /* Do not silently erase an incompatible or damaged record. */
+            /* Unknown version or damaged record. Version 1 is the only
+             * layout so far, so there is nothing to migrate yet. */
             init_error = -EBADMSG;
         }
         else
@@ -210,7 +221,12 @@ void NVMA_Init(void)
     }
     if (init_error != 0)
     {
-        LOG_ERR("Cannot initialize configuration storage: %d", init_error);
+        /* Do not erase the record: run on defaults without writing until
+         * AT+FACTORY_RST explicitly replaces it. */
+        LOG_ERR("Cannot load configuration (%d), running read-only on defaults", init_error);
+        config = NVMA_Defaults();
+        config_loaded = true;
+        read_only = true;
     }
     k_mutex_unlock(&eeprom_mutex);
 }
@@ -219,34 +235,35 @@ bool NVMA_InitDefaults(void)
 {
     NVMA_Init();
     k_mutex_lock(&eeprom_mutex, K_FOREVER);
-    if (init_error != 0 || !storage.ready)
-    {
-        k_mutex_unlock(&eeprom_mutex);
-        return false;
-    }
     if (!config_loaded)
     {
+        /* Empty storage: the first record holds the defaults. */
         nvma_config_t defaults = NVMA_Defaults();
-        init_error = NVMA_WriteLocked(&defaults);
-        if (init_error == 0)
+        int result = NVMA_WriteLocked(&defaults);
+        config = defaults;
+        config_loaded = true;
+        if (result != 0)
         {
-            config = defaults;
-            config_loaded = true;
-        }
-        else
-        {
-            LOG_ERR("Cannot persist default configuration: %d", init_error);
+            LOG_ERR("Cannot persist default configuration (%d), running read-only", result);
+            read_only = true;
         }
     }
-    bool success = config_loaded && init_error == 0;
     k_mutex_unlock(&eeprom_mutex);
-    return success;
+    return true;
+}
+
+bool NVMA_IsReadOnly(void)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    bool result = read_only;
+    k_mutex_unlock(&eeprom_mutex);
+    return result;
 }
 
 bool NVMA_FactoryReset(void)
 {
     k_mutex_lock(&eeprom_mutex, K_FOREVER);
-    if (init_error != 0 || !storage.ready)
+    if (!storage.ready)
     {
         k_mutex_unlock(&eeprom_mutex);
         return false;
@@ -260,6 +277,7 @@ bool NVMA_FactoryReset(void)
     {
         config = defaults;
         config_loaded = true;
+        read_only = false;
     }
     else
     {
@@ -313,55 +331,114 @@ NVMA_SCALAR_ACCESSORS(LR_RX_PldLen, rx_payload_length, uint8_t)
 
 #undef NVMA_SCALAR_ACCESSORS
 
-void NVMA_Set_LR_Pckt_Size(uint16_t size)
+bool NVMA_Set_LR_Saved_Packet(const uint8_t *pckt, uint16_t size)
 {
-    if (size > NVMA_SAVED_PACKET_CAPACITY)
+    if (size > NVMA_MAX_PACKET_SIZE || (size != 0 && pckt == NULL))
     {
-        NVMA_Fatal(-EINVAL);
+        return false;
     }
     k_mutex_lock(&eeprom_mutex, K_FOREVER);
     NVMA_RequireReadyLocked();
+    /* Length and data go into one NVS record, so a reader or a power loss
+     * sees either the previous packet or the new one. */
     config.saved_packet_size = size;
-    NVMA_SaveLocked();
-    k_mutex_unlock(&eeprom_mutex);
-}
-
-void NVMA_Get_LR_Saved_Pckt_Size(uint16_t *size)
-{
-    k_mutex_lock(&eeprom_mutex, K_FOREVER);
-    NVMA_RequireReadyLocked();
-    *size = config.saved_packet_size;
-    k_mutex_unlock(&eeprom_mutex);
-}
-
-void NVMA_Set_LR_TX_RF_PCKT(uint8_t *pckt, size_t size)
-{
-    if (size > NVMA_SAVED_PACKET_CAPACITY || (size != 0 && pckt == NULL))
-    {
-        NVMA_Fatal(-EINVAL);
-    }
-    k_mutex_lock(&eeprom_mutex, K_FOREVER);
-    NVMA_RequireReadyLocked();
+    memset(config.saved_packet, 0, sizeof(config.saved_packet));
     if (size != 0)
     {
         memcpy(config.saved_packet, pckt, size);
     }
-    NVMA_SaveLocked();
+    NVMA_SaveLocked();     // a failed write is fatal, see NVMA_SaveLocked
     k_mutex_unlock(&eeprom_mutex);
+    return true;
 }
 
-void NVMA_Get_LR_TX_RF_PCKT(uint8_t *pckt, size_t size)
+uint16_t NVMA_Get_LR_Saved_Packet(uint8_t *pckt, size_t capacity)
 {
-    if (size > NVMA_SAVED_PACKET_CAPACITY || (size != 0 && pckt == NULL))
-    {
-        NVMA_Fatal(-EINVAL);
-    }
     k_mutex_lock(&eeprom_mutex, K_FOREVER);
     NVMA_RequireReadyLocked();
+    uint16_t size = (uint16_t)config.saved_packet_size;
+    if (size > capacity || pckt == NULL)
+    {
+        size = 0;
+    }
     if (size != 0)
     {
         memcpy(pckt, config.saved_packet, size);
     }
+    k_mutex_unlock(&eeprom_mutex);
+    return size;
+}
+
+void NVMA_Get_LR_Config(bool tx, NVMA_LoraConfig_t *cfg)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    if (tx)
+    {
+        cfg->freq = config.freq_tx;
+        cfg->power = (uint8_t)config.tx_power;
+        cfg->sf = (uint8_t)config.tx_sf;
+        cfg->bw = (uint8_t)config.tx_bw;
+        cfg->cr = (uint8_t)config.tx_cr;
+        cfg->iq = (uint8_t)config.tx_iq;
+        cfg->header_mode = (uint8_t)config.header_tx;
+        cfg->crc = (uint8_t)config.crc_tx;
+        cfg->preamble = (uint16_t)config.preamble_tx;
+        cfg->ldro = (uint8_t)config.tx_ldro;
+        cfg->sync_word = (uint8_t)config.syncword_tx;
+    }
+    else
+    {
+        cfg->freq = config.freq_rx;
+        cfg->sf = (uint8_t)config.rx_sf;
+        cfg->bw = (uint8_t)config.rx_bw;
+        cfg->cr = (uint8_t)config.rx_cr;
+        cfg->iq = (uint8_t)config.rx_iq;
+        cfg->header_mode = (uint8_t)config.header_rx;
+        cfg->crc = (uint8_t)config.crc_rx;
+        cfg->preamble = (uint16_t)config.preamble_rx;
+        cfg->ldro = (uint8_t)config.rx_ldro;
+        cfg->sync_word = (uint8_t)config.syncword_rx;
+        cfg->payload_len = (uint8_t)config.rx_payload_length;
+    }
+    k_mutex_unlock(&eeprom_mutex);
+}
+
+void NVMA_Set_LR_Config(bool tx, const NVMA_LoraConfig_t *cfg)
+{
+    k_mutex_lock(&eeprom_mutex, K_FOREVER);
+    NVMA_RequireReadyLocked();
+    if (tx)
+    {
+        config.freq_tx = cfg->freq;
+        config.tx_power = cfg->power;
+        config.tx_sf = cfg->sf;
+        config.tx_bw = cfg->bw;
+        config.tx_cr = cfg->cr;
+        config.tx_iq = cfg->iq;
+        config.header_tx = cfg->header_mode;
+        config.crc_tx = cfg->crc;
+        config.preamble_tx = cfg->preamble;
+        config.tx_ldro = cfg->ldro;
+        config.syncword_tx = cfg->sync_word;
+    }
+    else
+    {
+        config.freq_rx = cfg->freq;
+        config.rx_sf = cfg->sf;
+        config.rx_bw = cfg->bw;
+        config.rx_cr = cfg->cr;
+        config.rx_iq = cfg->iq;
+        config.header_rx = cfg->header_mode;
+        config.crc_rx = cfg->crc;
+        config.preamble_rx = cfg->preamble;
+        config.rx_ldro = cfg->ldro;
+        config.syncword_rx = cfg->sync_word;
+        config.rx_payload_length = cfg->payload_len;
+    }
+    /* All fields of the command become durable in one record. */
+    NVMA_SaveLocked();
     k_mutex_unlock(&eeprom_mutex);
 }
 

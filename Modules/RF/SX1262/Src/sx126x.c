@@ -1073,10 +1073,15 @@ uint32_t sx126x_get_lora_time_on_air_numerator( const sx126x_pkt_params_lora_t* 
 uint32_t sx126x_get_lora_time_on_air_in_ms( const sx126x_pkt_params_lora_t* pkt_p,
                                             const sx126x_mod_params_lora_t* mod_p )
 {
-    uint32_t numerator   = 1000U * sx126x_get_lora_time_on_air_numerator( pkt_p, mod_p );
-    uint32_t denominator = sx126x_get_lora_bw_in_hz( mod_p->bw );
+    // 64-bit: with SF12 and a long preamble 1000 * numerator exceeds 32 bits
+    uint64_t numerator   = 1000ULL * sx126x_get_lora_time_on_air_numerator( pkt_p, mod_p );
+    uint64_t denominator = sx126x_get_lora_bw_in_hz( mod_p->bw );
+    if( denominator == 0 )
+    {
+        return 0;
+    }
     // Perform integral ceil()
-    return ( numerator + denominator - 1 ) / denominator;
+    return ( uint32_t )( ( numerator + denominator - 1 ) / denominator );
 }
 
 uint32_t sx126x_get_lora_symbol_time_us( sx126x_lora_bw_t bw, uint8_t sf )

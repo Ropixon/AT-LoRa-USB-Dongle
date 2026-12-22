@@ -8,6 +8,7 @@
 /************************************************************************/
 /* include header												   		*/
 /************************************************************************/
+#include <stdbool.h>
 #include "sx126x_hal.h"
 #include "main.h"
 #include "FreeRTOS.h"
@@ -80,7 +81,7 @@ sx126x_hal_status_t sx126x_hal_write(const void *context, const uint8_t *command
 	if(sx126xCheckDeviceReady(context) != SX126X_HAL_STATUS_OK)	return SX126X_HAL_STATUS_ERROR;
 #if(FRAM_RF_SPI_WITH_DMA == 1)
 
-	if(SPI_RFFRAMGetLine(SPI_RFFRAM_Select_RF)==false)	_exit(785186);
+	if(SPI_RFFRAMGetLine(SPI_RFFRAM_Select_RF)==false)	return SX126X_HAL_STATUS_ERROR;
 	if(SPI_RFFRAMTransmit_DMA_NoNSS(SPI_RFFRAM_Select_RF, (uint8_t*)command, command_length) != HAL_OK)
 	{
 		SPI_RFFRAMFreeLine(SPI_RFFRAM_Select_RF);
@@ -95,19 +96,26 @@ sx126x_hal_status_t sx126x_hal_write(const void *context, const uint8_t *command
 		}
 	}
 
-	if(SPI_RFFRAMFreeLine(SPI_RFFRAM_Select_RF) == false)	_exit(785185);
+	if(SPI_RFFRAMFreeLine(SPI_RFFRAM_Select_RF) == false)	return SX126X_HAL_STATUS_ERROR;
 
 #else
 	vTaskSuspendAll();
 	//Put NSS low to start spi transaction
 	HAL_GPIO_WritePin(spiDev->pin_NSS.port, spiDev->pin_NSS.pin, GPIO_PIN_RESET);
 
-	if(HAL_SPI_Transmit(spiDev->target,command,command_length,0xffff) != HAL_OK)					_exit(789);
-	if(data_length > 0)	if(HAL_SPI_Transmit(spiDev->target,data,data_length,0xffff) != HAL_OK) 	_exit(789);
+	// SPI failure: end the transaction and report it; the RF task resets and
+	// reinitializes the radio, and restarts the MCU if that does not help
+	bool spi_ok = (HAL_SPI_Transmit(spiDev->target,command,command_length,0xffff) == HAL_OK);
+	if(spi_ok && data_length > 0)
+	{
+		spi_ok = (HAL_SPI_Transmit(spiDev->target,data,data_length,0xffff) == HAL_OK);
+	}
 	
 	HAL_GPIO_WritePin(spiDev->pin_NSS.port, spiDev->pin_NSS.pin, GPIO_PIN_SET);
 
 	xTaskResumeAll();
+
+	if(!spi_ok)	return SX126X_HAL_STATUS_ERROR;
 #endif
 	
 	// 0x84 - SX126x_SET_SLEEP opcode. In sleep mode the radio dio is struck to 1 => do not test it
@@ -143,7 +151,7 @@ sx126x_hal_status_t sx126x_hal_read(const void *context, const uint8_t *command,
 
 #if(FRAM_RF_SPI_WITH_DMA == 1)
 	
-	if(SPI_RFFRAMGetLine(SPI_RFFRAM_Select_RF)==false)	_exit(785186);
+	if(SPI_RFFRAMGetLine(SPI_RFFRAM_Select_RF)==false)	return SX126X_HAL_STATUS_ERROR;
 	if(SPI_RFFRAMTransmit_DMA_NoNSS(SPI_RFFRAM_Select_RF, (uint8_t*)command, command_length) != HAL_OK)
 	{
 		SPI_RFFRAMFreeLine(SPI_RFFRAM_Select_RF);
@@ -159,7 +167,7 @@ sx126x_hal_status_t sx126x_hal_read(const void *context, const uint8_t *command,
 		}
 	}
 	
-	if(SPI_RFFRAMFreeLine(SPI_RFFRAM_Select_RF) == false)	_exit(785185);
+	if(SPI_RFFRAMFreeLine(SPI_RFFRAM_Select_RF) == false)	return SX126X_HAL_STATUS_ERROR;
 
 #else
 
@@ -170,14 +178,19 @@ sx126x_hal_status_t sx126x_hal_read(const void *context, const uint8_t *command,
 	// Put NSS low to start spi transaction
 	HAL_GPIO_WritePin(spiDev->pin_NSS.port, spiDev->pin_NSS.pin, GPIO_PIN_RESET);
 
-	if(HAL_SPI_Transmit(spiDev->target,command,command_length,0xffff) != HAL_OK)				_exit(787);
+	bool spi_ok = (HAL_SPI_Transmit(spiDev->target,command,command_length,0xffff) == HAL_OK);
 
-	if(data_length > 0)	if(HAL_SPI_Receive(spiDev->target,data,data_length,0xffff) != HAL_OK) 	_exit(788);
+	if(spi_ok && data_length > 0)
+	{
+		spi_ok = (HAL_SPI_Receive(spiDev->target,data,data_length,0xffff) == HAL_OK);
+	}
 
     // Put NSS high as the spi transaction is finished
 	HAL_GPIO_WritePin(spiDev->pin_NSS.port, spiDev->pin_NSS.pin, GPIO_PIN_SET);
 
 	xTaskResumeAll();
+
+	if(!spi_ok)	return SX126X_HAL_STATUS_ERROR;
 
 #endif
     return SX126X_HAL_STATUS_OK;
