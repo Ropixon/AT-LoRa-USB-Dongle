@@ -975,9 +975,38 @@ static void _lbt_report_busy(void)
 	MT_SendDataToMainTask(&txm, portMAX_DELAY);
 }
 
+/**
+ * @brief Ukonci LBT, pokud TX modem uz neni LoRa. CAD probehl s LoRa
+ *        parametry, paket by jinak odesel jinou modulaci, nez pro kterou
+ *        byl kanal overen. Paket dostane +TX:BUSY.
+ *
+ * @return true LBT bylo ukonceno
+ */
+static bool _lbt_abort_if_not_lora(radio_context_t *ctx)
+{
+	if (_ru_tx_is_lora())
+	{
+		return false;
+	}
+
+	_lbt_release(ctx);
+	_lbt_report_busy();
+	if (!_ru_is_transmitting(ctx))
+	{
+		ru_radio_start_rx(ctx);
+	}
+	return true;
+}
+
 static void _lbt_transmit(radio_context_t *ctx)
 {
 	packet_info_t *pkt = ctx->lbt.pkt;
+
+	// TX modem se mohl prepnout behem CAD nebo backoffu
+	if (_lbt_abort_if_not_lora(ctx))
+	{
+		return;
+	}
 
 	if (!ru_radioCleanAndStandby(RAL_STANDBY_CFG_XOSC, ctx))
 	{
@@ -1177,14 +1206,8 @@ static void _cad_abort(radio_context_t *ctx)
 static void _lbt_attempt(radio_context_t *ctx)
 {
 	// CAD umi jen LoRa: TX modem se mohl prepnout behem cekani
-	if (!_ru_tx_is_lora())
+	if (_lbt_abort_if_not_lora(ctx))
 	{
-		_lbt_release(ctx);
-		_lbt_report_busy();
-		if (!_ru_is_transmitting(ctx))
-		{
-			ru_radio_start_rx(ctx);
-		}
 		return;
 	}
 

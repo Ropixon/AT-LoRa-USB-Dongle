@@ -249,7 +249,8 @@ zapisuje `radio_user.c` přímo do registrů `0x06CD` a `0x06CE`, protože
 dodaný ovladač pro ně funkci nemá. Detektor preambule se odvozuje z délky
 preambule. CAD a LBT jsou jen pro LoRa: AT vrstva je s GFSK TX modemem
 odmítne a rádiová vrstva ukončí čekající LBT paket `+TX:BUSY`, pokud se TX
-modem přepne během čekání. Uživatelský popis je v manuálech.
+modem přepne během CAD nebo backoffu, i s `force=1`. Paket tak nikdy
+neodejde jinou modulací, než pro kterou byl kanál ověřen. Uživatelský popis je v manuálech.
 
 Výchozí RF hodnoty vycházejí z `NVMA.h`: SF9, BW index 7 (125 kHz), CR45,
 TX výkon 22 dBm, normální IQ v obou směrech, explicitní hlavička, CRC zapnuté,
@@ -372,7 +373,7 @@ paměti odstraní také NVS konfiguraci.
 | Úpravy z revizí 21. 12. 2026 (UART, TX_DONE, obnova rádia, LBT, DC/DC, NVS) na desce | NESPUŠTĚNO |
 | Obnova nastavení po restartu a výpadku napájení | NESPUŠTĚNO |
 | USB hotplug, DTR/RTS a opětovné připojení | NESPUŠTĚNO |
-| GFSK (větev `feat/zephyr-gfsk`): build `v2-868-tcxo` a STM32 `868-xtal-v1-debug` | PASS; nRF flash 150472 B, RAM 66280 B; STM32 flash 123428 B; bez varování |
+| GFSK (větev `feat/zephyr-gfsk`): build `v2-868-tcxo` a STM32 `868-xtal-v1-debug` | PASS; nRF flash 150504 B, RAM 66280 B; STM32 flash 123468 B; bez varování |
 | GFSK na desce: převod NVS z verze 1, AT příkazy, TX/RX GFSK s protistranou | NESPUŠTĚNO |
 
 Výsledky sestavení nepředstavují vykonání regresních testů. Řádky PASS na

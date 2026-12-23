@@ -803,18 +803,24 @@ static bool _GSC_Parse_FskSetParam(bool tx, const char *key, const char *value, 
             break;
         case FSKSET_SHAPING:
         {
-            uint8_t index;
+            uint8_t index = 0;
             valid = _GSC_ParseName(value, GfskShapingNames,
                                    sizeof(GfskShapingNames) / sizeof(GfskShapingNames[0]), &index);
-            number = index;
+            if (valid)
+            {
+                number = index;
+            }
             break;
         }
         case FSKSET_ADDRESS:
         {
-            uint8_t index;
+            uint8_t index = 0;
             valid = _GSC_ParseName(value, GfskAddressNames,
                                    sizeof(GfskAddressNames) / sizeof(GfskAddressNames[0]), &index);
-            number = index;
+            if (valid)
+            {
+                number = index;
+            }
             break;
         }
         case FSKSET_SYNCWORD:
