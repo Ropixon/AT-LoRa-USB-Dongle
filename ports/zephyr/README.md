@@ -374,7 +374,8 @@ paměti odstraní také NVS konfiguraci.
 | Obnova nastavení po restartu a výpadku napájení | NESPUŠTĚNO |
 | USB hotplug, DTR/RTS a opětovné připojení | NESPUŠTĚNO |
 | GFSK (větev `feat/zephyr-gfsk`): build `v2-868-tcxo` a STM32 `868-xtal-v1-debug` | PASS; nRF flash 150504 B, RAM 66280 B; STM32 flash 123468 B; bez varování |
-| GFSK na desce: převod NVS z verze 1, AT příkazy, TX/RX GFSK s protistranou | NESPUŠTĚNO |
+| GFSK na desce (build 8b59230): převod NVS z verze 1, AT příkazy bez vysílání | PASS; 60/60 kontrol, nastavení LoRa i uložený paket po převodu shodné, validace a jedna odpověď `ERROR`, TOA/TSYM v GFSK, CAD/LBT odmítnuto, RX v GFSK bez `+RADIO:ERROR`, uložení přes restart |
+| GFSK TX/RX s protistranou, adresní filtr, pevná délka, změna modemu během LBT | NESPUŠTĚNO |
 
 Výsledky sestavení nepředstavují vykonání regresních testů. Řádky PASS na
 desce platí pro uvedený build, ne pro pozdější úpravy.
